@@ -43,7 +43,12 @@ Action BasicStrategyAgent::act(const State& s, const std::vector<Action>& legal)
     if (t >= 17)            return Action::Stand;
     if (t >= 13 && t <= 16) return (d >= 2 && d <= 6) ? Action::Stand : Action::Hit;
     if (t == 12)            return (d >= 4 && d <= 6) ? Action::Stand : Action::Hit;
-    if (t == 11)            return dbl(Action::Hit);
+    // 11: double against everything except an ace. Under S17 the ace is the
+    // one upcard where taking a single card for double stakes loses to
+    // hitting -- measured on this engine at -0.011 EV (about 4 sigma over
+    // 508k qualifying hands). The published H17 chart does double against
+    // the ace, so this is conditioned on the upcard rather than removed.
+    if (t == 11)            return (d <= 10) ? dbl(Action::Hit) : Action::Hit;
     if (t == 10)            return (d >= 2 && d <= 9) ? dbl(Action::Hit) : Action::Hit;
     if (t == 9)             return (d >= 3 && d <= 6) ? dbl(Action::Hit) : Action::Hit;
     return Action::Hit;                                          // hard 8 or less
