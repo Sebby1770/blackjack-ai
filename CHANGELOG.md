@@ -3,6 +3,23 @@
 ## 1.2.1
 
 ### Fixed
+- **Basic strategy doubled hard 11 against a dealer ace.** The table is
+  documented as multi-deck S17, where the published play against an ace is to
+  hit: taking one card for double stakes loses to hitting there. Measured on
+  this engine over 508,415 qualifying hands per branch, doubling returns
+  +0.1334 and hitting +0.1444 — a 0.0109 ± 0.0055 EV gap, about 4 sigma.
+  Every other cell of the chart already matched the published table.
+
+  Aggregate effect is small and honestly reported: hard 11 versus an ace is
+  roughly 0.25% of hands, so overall edge moves by ~0.003 percentage points,
+  which is well inside run-to-run noise at 500k hands. This is a correctness
+  fix to a reference chart people read, not an edge improvement.
+- Added `testBasicStrategyFullChart`, asserting all 250 cells (17 hard totals
+  and 8 soft totals x 10 upcards) against the published chart, plus the
+  no-double fallbacks. The previous test spot-checked 8 cells, which is how
+  the hard-11 error survived. Verified non-vacuous by mutation: flipping hard
+  12 vs 3 in the implementation makes it fail.
+
 - **The Hi-Lo count included the dealer's hole card before it was ever shown.**
   `Deck::deal()` added every card to the running count the moment it left the
   shoe, including the face-down hole card. When the player busts the dealer
