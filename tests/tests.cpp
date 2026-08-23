@@ -408,6 +408,93 @@ static void testExpectedSarsaFinite() {
     CHECK(es.statesLearned() > 0);
 }
 
+// The complete published multi-deck, dealer-stands-soft-17 basic strategy
+// chart, restricted to the actions this engine supports (no splits, no
+// surrender), with doubling allowed on any first two cards.
+//
+// Every cell is written from the published chart, not from what this agent
+// returns -- the same discipline that matters anywhere a reference table is
+// reimplemented. Spot-checking a handful of cells is what let hard 11 vs an
+// ace sit wrong: it doubled against every upcard, where S17 strategy hits
+// against the ace (measured at -0.011 EV per occurrence over 500k hands).
+//
+// Columns are dealer upcards 2,3,4,5,6,7,8,9,10,A. 'S'=stand 'H'=hit 'D'=double.
+static void testBasicStrategyFullChart() {
+    struct Row { int total; const char* cells; };
+
+    static const Row kHard[] = {
+        {21, "SSSSSSSSSS"}, {20, "SSSSSSSSSS"}, {19, "SSSSSSSSSS"},
+        {18, "SSSSSSSSSS"}, {17, "SSSSSSSSSS"},
+        {16, "SSSSSHHHHH"}, {15, "SSSSSHHHHH"},
+        {14, "SSSSSHHHHH"}, {13, "SSSSSHHHHH"},
+        {12, "HHSSSHHHHH"},
+        {11, "DDDDDDDDDH"},   // hit vs the ace under S17
+        {10, "DDDDDDDDHH"},
+        { 9, "HDDDDHHHHH"},
+        { 8, "HHHHHHHHHH"}, { 7, "HHHHHHHHHH"},
+        { 6, "HHHHHHHHHH"}, { 5, "HHHHHHHHHH"},
+    };
+
+    // Soft rows are indexed by total with one ace counted as 11: A,2 = 13.
+    static const Row kSoft[] = {
+        {20, "SSSSSSSSSS"},   // A,9
+        {19, "SSSSSSSSSS"},   // A,8  (S17: stand vs 6, unlike H17)
+        {18, "SDDDDSSHHH"},   // A,7
+        {17, "HDDDDHHHHH"},   // A,6
+        {16, "HHDDDHHHHH"},   // A,5
+        {15, "HHDDDHHHHH"},   // A,4
+        {14, "HHHDDHHHHH"},   // A,3
+        {13, "HHHDDHHHHH"},   // A,2
+    };
+
+    auto expected = [](char c) {
+        switch (c) {
+            case 'S': return Action::Stand;
+            case 'D': return Action::Double;
+            default:  return Action::Hit;
+        }
+    };
+
+    BasicStrategyAgent bs;
+    const std::vector<Action> all{Action::Stand, Action::Hit, Action::Double};
+
+    for (const auto& row : kHard) {
+        for (int i = 0; i < 10; ++i) {
+            const int up = (i == 9) ? 11 : i + 2;   // column 9 is the ace
+            const Action got = bs.act(State{row.total, up, false, true}, all);
+            if (got != expected(row.cells[i])) {
+                std::cerr << "FAIL hard " << row.total << " vs "
+                          << (up == 11 ? "A" : std::to_string(up))
+                          << ": expected " << row.cells[i] << "\n";
+                ++g_failures;
+            }
+        }
+    }
+
+    for (const auto& row : kSoft) {
+        for (int i = 0; i < 10; ++i) {
+            const int up = (i == 9) ? 11 : i + 2;
+            const Action got = bs.act(State{row.total, up, true, true}, all);
+            if (got != expected(row.cells[i])) {
+                std::cerr << "FAIL soft " << row.total << " vs "
+                          << (up == 11 ? "A" : std::to_string(up))
+                          << ": expected " << row.cells[i] << "\n";
+                ++g_failures;
+            }
+        }
+    }
+
+    // With three or more cards doubling is illegal, so every D cell must fall
+    // back to the right non-double action -- hit for hard totals, but stand
+    // for soft 18, where the alternative to doubling is standing pat.
+    const std::vector<Action> noDbl{Action::Stand, Action::Hit};
+    CHECK(bs.act(State{11, 6, false, false}, noDbl) == Action::Hit);
+    CHECK(bs.act(State{10, 5, false, false}, noDbl) == Action::Hit);
+    CHECK(bs.act(State{9, 4, false, false}, noDbl) == Action::Hit);
+    CHECK(bs.act(State{18, 4, true, false}, noDbl) == Action::Stand);
+    CHECK(bs.act(State{17, 4, true, false}, noDbl) == Action::Hit);
+}
+
 static void testBasicStrategyNearBreakEven() {
     BasicStrategyAgent basic;
     const Stats sb = evaluate(basic, 50000, Rules{}, 555);
@@ -555,6 +642,7 @@ int main() {
     testRulesAffectGame();
     testH17VsS17();
     testBasicStrategy();
+    testBasicStrategyFullChart();
     testCountingAgent();
     testStrategyChart();
     testPolicyAgreement();

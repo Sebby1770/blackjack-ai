@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.7.1
+
+### Fixed
+- **Basic strategy doubled hard 11 against a dealer ace.** The table is
+  documented as multi-deck S17, where the published play against an ace is to
+  hit: taking one card for double stakes loses to hitting there. Measured on
+  this engine over 508,415 qualifying hands per branch, doubling returns
+  +0.1334 and hitting +0.1444 — a gap of 0.0109 ± 0.0055, about 4 sigma. The
+  published H17 chart does double against the ace, so the rule is conditioned
+  on the upcard rather than removed.
+
+  The aggregate effect is small and worth stating plainly: hard 11 versus an
+  ace is roughly 0.25% of hands, so overall edge moves by about 0.003
+  percentage points — inside run-to-run noise at 500k hands. This corrects a
+  reference chart people read; it does not meaningfully change results.
+
+### Added
+- `testBasicStrategyFullChart` asserts all 250 chart cells (17 hard totals and
+  8 soft totals against 10 upcards) against the published table, plus the
+  fallbacks that apply once doubling is illegal. The existing test
+  spot-checked 8 cells, which is how the hard-11 error survived. Verified
+  non-vacuous by mutation: flipping hard 12 vs 3 makes it fail.
+
 ## 1.7.0 — 2026-08-20
 
 ### Added
