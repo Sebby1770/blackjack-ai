@@ -9,12 +9,23 @@
 
 namespace blackjack {
 
-// A Gym-style single-player blackjack environment. The agent plays one hand
-// against an automated dealer. Rewards are in betting units: +1 win, -1 loss,
-// 0 push, +blackjackPayout for a natural, and doubled (+/-2) after a Double.
-// Every learning agent and the evaluator drive the table through this one
-// class, so the rules live in exactly one place.
+// A Gym-style blackjack environment. A round can fan out into several player
+// hands after Split; step() advances through them in table order and the dealer
+// plays once after the final live hand. Rewards are incremental betting-unit
+// cash flows, so callers must sum Step::reward over the round. The compact
+// State records pending-hand context for split credit assignment; like classic
+// tabular blackjack it intentionally does not encode full shoe composition.
 class Environment {
+    struct PlayerHand {
+        Hand cards;
+        double wager = 1.0;
+        bool fromSplit = false;
+        bool splitAce = false;
+        bool doubled = false;
+        bool finished = false;
+        int splitOriginValue = 0;
+    };
+
 public:
     struct Step {
         State  state;
@@ -37,11 +48,18 @@ public:
     Step resolveInsurance(bool take);
 
     // Accessors for rendering / interactive play.
-    const Hand& player() const { return player_; }
+    const Hand& player() const { return hands_.at(currentHand_).cards; }
+    std::size_t playerHandCount() const { return hands_.size(); }
+    const Hand& playerHand(std::size_t i) const { return hands_.at(i).cards; }
+    double playerHandWager(std::size_t i) const { return hands_.at(i).wager; }
+    bool playerHandFinished(std::size_t i) const { return hands_.at(i).finished; }
+    std::size_t currentHandIndex() const { return currentHand_; }
     const Hand& dealer() const { return dealer_; }
     Card dealerUpCard() const { return dealer_.cards().front(); }
     bool done() const { return done_; }
     const Rules& rules() const { return rules_; }
+    // Total main-game stake committed this round (split and double exposure).
+    double totalWager() const;
 
     // Card-counting hooks (Hi-Lo). The count carries across hands within a shoe
     // and resets on each shuffle.
@@ -52,17 +70,21 @@ public:
 private:
     State observe() const;
     std::vector<Action> legalActions() const;
-    double playOutDealer();           // dealer draws per the rules, returns payoff
+    bool canDoubleNow() const;
+    bool canSurrenderNow() const;
+    bool canSplitNow() const;
+    bool splitAceLocked() const;
+    Step advanceOrSettle(double immediateReward = 0.0);
+    double playOutDealer();           // dealer draws once and settles live hands
     void revealHole();                // count the face-down hole card once
     double settle(double main) const; // main + insurance P&L
     Step peekAndSettleNaturals(double insurancePnl);
 
     Rules  rules_;
     Deck   deck_;
-    Hand   player_;
+    std::vector<PlayerHand> hands_;
+    std::size_t currentHand_ = 0;
     Hand   dealer_;
-    double bet_ = 1.0;
-    bool   doubled_ = false;
     bool   done_ = true;
     bool   holeHidden_ = false;
     bool   insuranceOffered_ = false;

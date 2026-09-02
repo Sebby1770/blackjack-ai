@@ -1,7 +1,9 @@
 #include "blackjack/MonteCarloAgent.hpp"
 
 #include <array>
+#include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -9,14 +11,29 @@
 
 namespace blackjack {
 
+std::vector<double> MonteCarloAgent::returnsToGo(const std::vector<double>& rewards,
+                                                  double gamma) {
+    if (!std::isfinite(gamma) || gamma < 0.0 || gamma > 1.0)
+        throw std::invalid_argument("Monte Carlo gamma must be in [0, 1]");
+    std::vector<double> returns(rewards.size());
+    double value = 0.0;
+    for (std::size_t i = rewards.size(); i-- > 0;) {
+        value = rewards[i] + gamma * value;
+        returns[i] = value;
+    }
+    return returns;
+}
+
 void MonteCarloAgent::train(long episodes) {
+    if (!std::isfinite(cfg_.gamma) || cfg_.gamma < 0.0 || cfg_.gamma > 1.0)
+        throw std::invalid_argument("Monte Carlo gamma must be in [0, 1]");
     Environment env(cfg_.rules, cfg_.seed);
     std::mt19937 rng(cfg_.seed + 7);
 
     // Visit counts drive the incremental sample-average update.
-    std::unordered_map<State, std::array<long, 3>, StateHash> counts;
+    std::unordered_map<State, std::array<long, kActionCount>, StateHash> counts;
 
-    struct SA { State s; Action a; };
+    struct SA { State s; Action a; double reward; };
     std::vector<SA> trajectory;
 
     for (long e = 0; e < episodes; ++e) {
@@ -26,13 +43,16 @@ void MonteCarloAgent::train(long episodes) {
 
         trajectory.clear();
         Environment::Step s = env.reset();
-        double G = s.reward;                 // a natural ends the hand immediately
         while (!s.done) {
             const Action a = epsilonGreedy(s.state, s.legal, eps, rng);
-            trajectory.push_back({s.state, a});
+            const State state = s.state;
             s = env.step(a);
-            G = s.reward;                    // gamma = 1 and only the terminal reward
-        }                                    // is non-zero, so every return equals G.
+            trajectory.push_back({state, a, s.reward});
+        }
+        std::vector<double> rewards;
+        rewards.reserve(trajectory.size());
+        for (const SA& transition : trajectory) rewards.push_back(transition.reward);
+        const std::vector<double> returns = returnsToGo(rewards, cfg_.gamma);
 
         // First-visit Monte Carlo update.
         for (std::size_t i = 0; i < trajectory.size(); ++i) {
@@ -49,7 +69,7 @@ void MonteCarloAgent::train(long episodes) {
             const int ai = static_cast<int>(trajectory[i].a);
             const long n = ++counts[trajectory[i].s][ai];
             double& cell = q_[trajectory[i].s][ai];
-            cell += (G - cell) / static_cast<double>(n);
+            cell += (returns[i] - cell) / static_cast<double>(n);
         }
 
         if (cfg_.progressEvery > 0 &&

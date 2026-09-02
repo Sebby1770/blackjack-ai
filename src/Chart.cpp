@@ -15,14 +15,19 @@ char letter(Action a) {
         case Action::Hit:       return 'H';
         case Action::Double:    return 'D';
         case Action::Surrender: return 'R';
+        case Action::Split:     return 'P';
     }
     return '?';
 }
 
-// Legal actions for a state: Stand + Hit always; Double only when canDouble.
+// Legal actions for a synthetic chart state.
 std::vector<Action> legalFor(const State& s) {
     std::vector<Action> legal{Action::Stand, Action::Hit};
-    if (s.canDouble) legal.push_back(Action::Double);
+    if (s.canDouble) {
+        legal.push_back(Action::Double);
+        legal.push_back(Action::Surrender);
+    }
+    if (s.pairValue != 0) legal.push_back(Action::Split);
     return legal;
 }
 
@@ -38,14 +43,26 @@ std::string header() {
 // One grid: player totals `hi` down to `lo`, querying the agent for every
 // dealer up-card with a fresh two-card hand (so doubles can surface).
 void grid(std::ostringstream& os, const Agent& agent, int hi, int lo, bool soft) {
-    const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
     for (int t = hi; t >= lo; --t) {
         const std::string label = soft ? ("A," + std::to_string(t - 11))
                                         : std::to_string(t);
         os << std::left << std::setw(6) << label << std::right;
         for (int d = 2; d <= 11; ++d) {
             State s{t, d, soft, true};
-            os << std::setw(3) << letter(agent.act(s, full));
+            os << std::setw(3) << letter(agent.act(s, legalFor(s)));
+        }
+        os << "\n";
+    }
+}
+
+void pairGrid(std::ostringstream& os, const Agent& agent) {
+    for (int pair = 11; pair >= 2; --pair) {
+        const std::string rank = pair == 11 ? "A" : std::to_string(pair);
+        os << std::left << std::setw(6) << (rank + "," + rank) << std::right;
+        for (int dealer = 2; dealer <= 11; ++dealer) {
+            const State state{pair == 11 ? 12 : pair * 2, dealer,
+                              pair == 11, true, pair};
+            os << std::setw(3) << letter(agent.act(state, legalFor(state)));
         }
         os << "\n";
     }
@@ -57,14 +74,26 @@ void mdHeader(std::ostringstream& os) {
 }
 
 void mdGrid(std::ostringstream& os, const Agent& agent, int hi, int lo, bool soft) {
-    const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
     for (int t = hi; t >= lo; --t) {
         const std::string label = soft ? ("A," + std::to_string(t - 11))
                                         : std::to_string(t);
         os << "| " << label;
         for (int d = 2; d <= 11; ++d) {
             State s{t, d, soft, true};
-            os << " | " << letter(agent.act(s, full));
+            os << " | " << letter(agent.act(s, legalFor(s)));
+        }
+        os << " |\n";
+    }
+}
+
+void mdPairGrid(std::ostringstream& os, const Agent& agent) {
+    for (int pair = 11; pair >= 2; --pair) {
+        const std::string rank = pair == 11 ? "A" : std::to_string(pair);
+        os << "| " << rank << "," << rank;
+        for (int dealer = 2; dealer <= 11; ++dealer) {
+            const State state{pair == 11 ? 12 : pair * 2, dealer,
+                              pair == 11, true, pair};
+            os << " | " << letter(agent.act(state, legalFor(state)));
         }
         os << " |\n";
     }
@@ -76,14 +105,26 @@ void csvHeader(std::ostringstream& os) {
 
 void csvGrid(std::ostringstream& os, const Agent& agent, const char* section,
              int hi, int lo, bool soft) {
-    const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
     for (int t = hi; t >= lo; --t) {
         const std::string label = soft ? ("A," + std::to_string(t - 11))
                                         : std::to_string(t);
-        os << section << ',' << label;
+        os << section << ",\"" << label << "\"";
         for (int d = 2; d <= 11; ++d) {
             State s{t, d, soft, true};
-            os << ',' << letter(agent.act(s, full));
+            os << ',' << letter(agent.act(s, legalFor(s)));
+        }
+        os << '\n';
+    }
+}
+
+void csvPairGrid(std::ostringstream& os, const Agent& agent) {
+    for (int pair = 11; pair >= 2; --pair) {
+        const std::string rank = pair == 11 ? "A" : std::to_string(pair);
+        os << "pair," << rank << rank;
+        for (int dealer = 2; dealer <= 11; ++dealer) {
+            const State state{pair == 11 ? 12 : pair * 2, dealer,
+                              pair == 11, true, pair};
+            os << ',' << letter(agent.act(state, legalFor(state)));
         }
         os << '\n';
     }
@@ -96,12 +137,12 @@ const char* htmlCssClass(Action a) {
         case Action::Hit:       return "H";
         case Action::Double:    return "D";
         case Action::Surrender: return "R";
+        case Action::Split:     return "P";
     }
     return "X";
 }
 
 void htmlGrid(std::ostringstream& os, const Agent& agent, int hi, int lo, bool soft) {
-    const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
     const char* up[] = {"2", "3", "4", "5", "6", "7", "8", "9", "10", "A"};
     os << "<table>\n<thead><tr><th>Hand</th>";
     for (const char* u : up) os << "<th>" << u << "</th>";
@@ -112,8 +153,28 @@ void htmlGrid(std::ostringstream& os, const Agent& agent, int hi, int lo, bool s
         os << "<tr><th>" << label << "</th>";
         for (int d = 2; d <= 11; ++d) {
             State s{t, d, soft, true};
-            const Action a = agent.act(s, full);
+            const Action a = agent.act(s, legalFor(s));
             os << "<td class=\"" << htmlCssClass(a) << "\">" << letter(a) << "</td>";
+        }
+        os << "</tr>\n";
+    }
+    os << "</tbody></table>\n";
+}
+
+void htmlPairGrid(std::ostringstream& os, const Agent& agent) {
+    const char* up[] = {"2", "3", "4", "5", "6", "7", "8", "9", "10", "A"};
+    os << "<table>\n<thead><tr><th>Pair</th>";
+    for (const char* dealer : up) os << "<th>" << dealer << "</th>";
+    os << "</tr></thead>\n<tbody>\n";
+    for (int pair = 11; pair >= 2; --pair) {
+        const std::string rank = pair == 11 ? "A" : std::to_string(pair);
+        os << "<tr><th>" << rank << "," << rank << "</th>";
+        for (int dealer = 2; dealer <= 11; ++dealer) {
+            const State state{pair == 11 ? 12 : pair * 2, dealer,
+                              pair == 11, true, pair};
+            const Action action = agent.act(state, legalFor(state));
+            os << "<td class=\"" << htmlCssClass(action) << "\">"
+               << letter(action) << "</td>";
         }
         os << "</tr>\n";
     }
@@ -125,11 +186,13 @@ void htmlGrid(std::ostringstream& os, const Agent& agent, int hi, int lo, bool s
 std::string strategyChart(const Agent& agent) {
     std::ostringstream os;
     os << "Learned strategy -- " << agent.name()
-       << "   (S = stand, H = hit, D = double)\n\n";
+       << "   (S = stand, H = hit, D = double, R = surrender, P = split)\n\n";
     os << "Hard totals\n" << header() << "\n";
     grid(os, agent, 20, 5, /*soft=*/false);
     os << "\nSoft totals (one ace counted as 11)\n" << header() << "\n";
     grid(os, agent, 20, 13, /*soft=*/true);
+    os << "\nPairs\n" << header() << "\n";
+    pairGrid(os, agent);
     return os.str();
 }
 
@@ -138,18 +201,22 @@ std::string exportStrategyChart(const Agent& agent, ChartFormat fmt) {
     switch (fmt) {
         case ChartFormat::Markdown:
             os << "# Strategy chart -- " << agent.name() << "\n\n";
-            os << "S = stand, H = hit, D = double\n\n";
+            os << "S = stand, H = hit, D = double, R = surrender, P = split\n\n";
             os << "## Hard totals\n\n";
             mdHeader(os);
             mdGrid(os, agent, 20, 5, false);
             os << "\n## Soft totals\n\n";
             mdHeader(os);
             mdGrid(os, agent, 20, 13, true);
+            os << "\n## Pairs\n\n";
+            mdHeader(os);
+            mdPairGrid(os, agent);
             break;
         case ChartFormat::Csv:
             csvHeader(os);
             csvGrid(os, agent, "hard", 20, 5, false);
             csvGrid(os, agent, "soft", 20, 13, true);
+            csvPairGrid(os, agent);
             break;
         case ChartFormat::Html:
             os << "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
@@ -170,26 +237,33 @@ std::string exportStrategyChart(const Agent& agent, ChartFormat fmt) {
                   "td.S{background:#1e4d3a;color:#b6f0d0;}\n"
                   "td.H{background:#4a2a1e;color:#ffc9a8;}\n"
                   "td.D{background:#1e3a5f;color:#a8d4ff;}\n"
+                  "td.R{background:#563148;color:#ffc1df;}\n"
+                  "td.P{background:#4b3f18;color:#ffe08a;}\n"
                   ".legend span{display:inline-block;margin-right:.75rem;"
                   "padding:.15rem .45rem;border-radius:3px;font-size:.85rem;}\n"
                   ".legend .S{background:#1e4d3a;color:#b6f0d0;}\n"
                   ".legend .H{background:#4a2a1e;color:#ffc9a8;}\n"
                   ".legend .D{background:#1e3a5f;color:#a8d4ff;}\n"
+                  ".legend .R{background:#563148;color:#ffc1df;}\n"
+                  ".legend .P{background:#4b3f18;color:#ffe08a;}\n"
                   "</style>\n</head>\n<body>\n"
                   "<h1>Strategy chart — " << agent.name() << "</h1>\n"
-                  "<p class=\"meta\">S = stand · H = hit · D = double"
+                  "<p class=\"meta\">S = stand · H = hit · D = double · R = surrender · P = split"
                   " &nbsp;|&nbsp; generated by blackjack-ai</p>\n"
                   "<p class=\"legend\"><span class=\"S\">S stand</span>"
                   "<span class=\"H\">H hit</span>"
-                  "<span class=\"D\">D double</span></p>\n"
+                  "<span class=\"D\">D double</span>"
+                  "<span class=\"R\">R surrender</span>"
+                  "<span class=\"P\">P split</span></p>\n"
                   "<h2>Hard totals</h2>\n";
             htmlGrid(os, agent, 20, 5, false);
             os << "<h2>Soft totals (one ace counted as 11)</h2>\n";
             htmlGrid(os, agent, 20, 13, true);
+            os << "<h2>Pairs</h2>\n";
+            htmlPairGrid(os, agent);
             os << "</body>\n</html>\n";
             break;
         case ChartFormat::Json: {
-            const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
             auto dump = [&](int hi, int lo, bool soft) {
                 os << "{";
                 bool firstRow = true;
@@ -202,7 +276,8 @@ std::string exportStrategyChart(const Agent& agent, ChartFormat fmt) {
                         if (!firstCol) os << ",";
                         firstCol = false;
                         State s{t, d, soft, true};
-                        os << "\"" << d << "\":\"" << letter(agent.act(s, full)) << "\"";
+                        os << "\"" << d << "\":\""
+                           << letter(agent.act(s, legalFor(s))) << "\"";
                     }
                     os << "}";
                 }
@@ -212,6 +287,23 @@ std::string exportStrategyChart(const Agent& agent, ChartFormat fmt) {
             dump(20, 5, false);
             os << ",\"soft\":";
             dump(20, 13, true);
+            os << ",\"pairs\":{";
+            bool firstPair = true;
+            for (int pair = 11; pair >= 2; --pair) {
+                if (!firstPair) os << ",";
+                firstPair = false;
+                const std::string rank = pair == 11 ? "A" : std::to_string(pair);
+                os << "\"" << rank << rank << "\":{";
+                for (int dealer = 2; dealer <= 11; ++dealer) {
+                    if (dealer != 2) os << ",";
+                    const State state{pair == 11 ? 12 : pair * 2, dealer,
+                                      pair == 11, true, pair};
+                    os << "\"" << dealer << "\":\""
+                       << letter(agent.act(state, legalFor(state))) << "\"";
+                }
+                os << "}";
+            }
+            os << "}";
             os << "}\n";
             break;
         }
@@ -242,6 +334,16 @@ double policyAgreement(const Agent& learned, const BasicStrategyAgent& basic) {
                     ++total;
                 }
             }
+        }
+    }
+    // Pair decisions are a separate, high-value part of the policy surface.
+    for (int pair = 2; pair <= 11; ++pair) {
+        for (int dealer = 2; dealer <= 11; ++dealer) {
+            const State state{pair == 11 ? 12 : pair * 2, dealer,
+                              pair == 11, true, pair};
+            const auto legal = legalFor(state);
+            if (learned.act(state, legal) == basic.act(state, legal)) ++agree;
+            ++total;
         }
     }
     if (total == 0) return 1.0;

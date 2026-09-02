@@ -102,7 +102,8 @@
     return "hit";
   }
 
-  // Illustrious 18 (no pair splits) + Fab Four. Same rows as CountingAgent::indexPlays().
+  // Illustrious 18 + Fab Four. The C++ engine also exposes pair-split rows;
+  // this browser drill keeps its compact hand-total interface.
   const INDEX_PLAYS = [
     { playerTotal: 16, dealerUp: 10, soft: false, action: "stand", threshold: 0, atLeast: true, name: "16 vs 10" },
     { playerTotal: 15, dealerUp: 10, soft: false, action: "stand", threshold: 4, atLeast: true, name: "15 vs 10" },

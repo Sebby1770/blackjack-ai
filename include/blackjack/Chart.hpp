@@ -8,8 +8,8 @@
 namespace blackjack {
 
 // Render an agent's greedy policy as the canonical Blackjack strategy grid
-// (rows = player total, columns = dealer up-card; S = stand, H = hit,
-// D = double). For a trained agent this lets you literally see how close it
+// (rows = hard/soft total or pair, columns = dealer up-card; S = stand,
+// H = hit, D = double, R = surrender, P = split). For a trained agent this lets you literally see how close it
 // got to textbook basic strategy.
 std::string strategyChart(const Agent& agent);
 
@@ -17,10 +17,10 @@ std::string strategyChart(const Agent& agent);
 enum class ChartFormat { Text, Markdown, Csv, Html, Json };
 
 // Write a strategy grid in the requested format. Reuses the same state walk as
-// strategyChart (hard 5-20 / soft 13-20 × dealer 2-A, canDouble = true).
+// strategyChart (hard, soft, and pair grids × dealer 2-A).
 std::string exportStrategyChart(const Agent& agent, ChartFormat fmt);
 
-// Fraction of states (hard totals 4-21 × dealer 2-A × soft/hard × canDouble)
+// Fraction of states (hard/soft totals plus every pair × dealer 2-A)
 // where `learned`'s greedy action matches `basic`, considering only legal
 // actions. Returns a value in [0, 1].
 double policyAgreement(const Agent& learned, const BasicStrategyAgent& basic);

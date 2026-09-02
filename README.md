@@ -19,7 +19,7 @@ to do based on the cards on the table. The project explores how an agent can
 *discover* near-optimal Blackjack play through simulated trial and error — and how
 counting cards tips the game in the player's favour.
 
-**Version 1.7.0**
+**Version 1.8.0**
 
 **Live table:** [https://sebby1770.github.io/blackjack-ai/](https://sebby1770.github.io/blackjack-ai/)
 
@@ -114,7 +114,7 @@ mirrors:
 | SARSA / Expected SARSA              | ✅ Implemented | `SarsaAgent`, `ExpectedSarsaAgent`               |
 | Monte Carlo method                  | ✅ Implemented | `MonteCarloAgent`                                |
 | Card counting (Hi-Lo)               | ✅ Implemented | `CountingAgent` + shoe count in `Deck`           |
-| Illustrious 18 + Fab Four           | ✅ Implemented | `indexPlays()` / `blackjack indices` (v1.7)      |
+| Illustrious 18 + Fab Four           | ✅ Implemented | `indexPlays()` / `blackjack indices` (v1.7–1.8)  |
 | Policy agreement metric             | ✅ Implemented | `policyAgreement()` in `Chart`                   |
 | Strategy export (md/csv/html/txt)   | ✅ Implemented | `export-chart` CLI + `exportStrategyChart`       |
 | JSON CLI summaries (`--json`)       | ✅ Implemented | train / eval / compare / demo                    |
@@ -126,6 +126,7 @@ mirrors:
 | Late surrender                      | ✅ Implemented | Opening two-card decision, −0.5 units (v1.3)     |
 | Honest Hi-Lo (hidden hole card)     | ✅ Implemented | Hole card counted only when revealed (v1.3)      |
 | Insurance / even money              | ✅ Implemented | Ace-up peek; counter takes at TC ≥ +3 (v1.4)     |
+| Split hands / multi-hand settlement | ✅ Implemented | Up to 4 hands, DAS, resplit-ace and split-ace rules (v1.8) |
 | Infinite-deck EV (`ev`)             | ✅ Implemented | Stand/hit/double/surrender values (v1.4)         |
 | Bankroll / ruin sim (`ruin`)        | ✅ Implemented | Counting agent path until ruin or cap (v1.4)     |
 | DBMS / SQL                          | ✅ Implemented | SQLite persistence + `sql/schema.sql`            |
@@ -139,17 +140,22 @@ mirrors:
 
 ### State, actions, reward
 
-The learners see the classic compact Blackjack state and three actions:
+The learners see the classic compact Blackjack state and five actions:
 
 ```
-state   = (player total, dealer up-card, usable ace?, can double?)
-actions = { Stand, Hit, Double, Surrender }
-reward  = +1 win,  −1 loss,  0 push,  +1.5 natural,  ±2 after a Double,  −0.5 surrender
+state   = (player total, dealer up-card, usable ace?, can double?, pair/split context)
+actions = { Stand, Hit, Double, Surrender, Split }
+reward  = incremental betting-unit cash flows; sum Step::reward for a round
 ```
 
 The whole game is one small **Markov Decision Process**, exposed through a
 Gym-style `Environment` (`reset()` / `step(action)`). All the rules live in that
 one class, so every agent and the evaluator share identical logic.
+
+`Split` fans the round into independent player hands. The environment deals each
+box in table order, supports configurable double-after-split, resplitting and
+split-ace rules, settles every live hand against one dealer hand, and reports
+incremental rewards so tabular and Monte Carlo agents receive correct credit.
 
 ### Q-Learning
 
@@ -218,10 +224,10 @@ The shoe maintains the **Hi-Lo running count** (2–6 → +1, 7–9 → 0, 10–
 
 - **spreads its bet 1×–12×**, betting big only once the true count clears the
   break-even point (~+1), which is where the player's edge becomes real;
-- **deviates from basic strategy** on the full Illustrious 18 the engine can
-  express (no pair splits) plus the Fab Four surrenders when late surrender is
-  on — e.g. stand on 16 vs 10 at TC ≥ 0, stand on 16 vs 9 at TC ≥ 5. Print the
-  table with `blackjack indices` (`--json` for a machine-readable array).
+- **deviates from basic strategy** on the full Illustrious 18 (including the
+  10,10 split indices vs 5/6) plus the Fab Four surrenders when late surrender
+  is on — e.g. stand on 16 vs 10 at TC ≥ 0, stand on 16 vs 9 at TC ≥ 5. Print
+  the table with `blackjack indices` (`--json` for a machine-readable array).
 
 The bet spread is where a counter's edge actually comes from, so this is the only
 agent that ends up ahead of the house.
@@ -246,7 +252,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure   # run the unit tests
 ./build/blackjack                             # launch
-./build/blackjack version                     # → blackjack 1.7.0
+./build/blackjack version                     # → blackjack 1.8.0
 ```
 
 ### Make (no CMake needed)
@@ -408,9 +414,6 @@ The parts of the original brief not yet built, kept honest as explicit next step
   shoe, the live count, and agent decisions, replacing the terminal front end.
 - **OpenCV card recognition** — read real cards from a webcam/image, map them to
   `Card` objects, and let the trained policy advise on a physical table.
-- **Splitting & insurance** — extend the action space and state for a full
-  ruleset (late surrender shipped in 1.3.0; insurance is still the big counting
-  EV leftover).
 - **Deep Q-Network** — swap the tabular Q-table for a small neural network to
   generalise across states and incorporate the count as a feature.
 

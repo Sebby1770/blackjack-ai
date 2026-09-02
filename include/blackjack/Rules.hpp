@@ -12,6 +12,11 @@ struct Rules {
     bool   allowDouble      = true;
     bool   allowSurrender   = true;    // late surrender: −0.5 units on the first decision
     bool   allowInsurance   = true;    // offered when the dealer shows an ace
+    bool   allowSplit       = true;
+    bool   doubleAfterSplit = true;    // DAS; never applies to locked split aces
+    int    maxSplitHands    = 4;       // original hand + up to three child hands
+    bool   resplitAces      = false;
+    bool   hitSplitAces     = false;   // false: one card to each split ace
     // Reshuffle once fewer than this fraction of the shoe remains (the cut
     // card). 0.20 == 80% penetration, typical of a deep-dealt shoe and the
     // kind of game a card counter looks for. Smaller = better for counting.

@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.8.0 — 2026-09-02
+
+### Added
+- **Full split-hand support** in the C++ engine: up to four player hands,
+  table-order play, per-hand wagers, dealer settlement across live hands, and
+  incremental rewards for busts and doubles.
+- Configurable split rules: double-after-split, maximum hands, resplitting aces,
+  and hitting split aces. CLI switches include `--no-split`, `--no-das`,
+  `--max-split-hands`, `--resplit-aces`, and `--hit-split-aces`.
+- `Action::Split` and split context in the tabular state, with deterministic
+  five-action policy persistence and backward-compatible loaders.
+- Pair-aware basic strategy and counting indices, including 10,10 vs 5/6.
+- Monte Carlo return-to-go updates for correct credit assignment when one round
+  produces multiple transitions and hands.
+
+### Changed
+- Version string `kVersion` → `1.8.0`.
+- Strategy charts and CLI rule summaries now expose split-aware policies.
+
 ## 1.7.0 — 2026-08-20
 
 ### Added

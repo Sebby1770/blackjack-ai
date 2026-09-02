@@ -1,10 +1,15 @@
 #include "blackjack/DoubleQLearningAgent.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <tuple>
+#include <vector>
 
 #include "blackjack/Environment.hpp"
 
@@ -28,7 +33,7 @@ double DoubleQLearningAgent::avgQ(const State& s, Action a) const {
 
 void DoubleQLearningAgent::syncAveraged(const State& s) {
     QRow& row = q_[s];
-    for (int i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < kActionCount; ++i) {
         const double a = qA_.count(s) ? qA_[s][static_cast<std::size_t>(i)] : 0.0;
         const double b = qB_.count(s) ? qB_[s][static_cast<std::size_t>(i)] : 0.0;
         row[static_cast<std::size_t>(i)] = 0.5 * (a + b);
@@ -133,24 +138,53 @@ void DoubleQLearningAgent::train(long episodes) {
 }
 
 bool DoubleQLearningAgent::saveDual(const std::string& path) const {
-    std::ofstream f(path);
+    if (path.empty()) return false;
+    const std::filesystem::path destination(path);
+    const std::filesystem::path temporary = destination.string() + ".tmp";
+    std::ofstream f(temporary, std::ios::trunc);
     if (!f) return false;
-    f << "# blackjack dual-q policy: playerTotal dealerUp usableAce canDouble "
-         "qAStand qAHit qADouble qBStand qBHit qBDouble\n";
+    f << "# blackjack dual-q policy v3: playerTotal dealerUp usableAce canDouble "
+         "pairValue fromSplit pendingHands splitOriginValue "
+         "qAStand qAHit qADouble qASurrender qASplit "
+         "qBStand qBHit qBDouble qBSurrender qBSplit\n";
+    f << std::setprecision(std::numeric_limits<double>::max_digits10);
     // Union of states present in either table.
     std::unordered_map<State, bool, StateHash> seen;
     for (const auto& e : qA_) seen[e.first] = true;
     for (const auto& e : qB_) seen[e.first] = true;
-    for (const auto& e : seen) {
-        const State& s = e.first;
+    std::vector<State> states;
+    states.reserve(seen.size());
+    for (const auto& e : seen) states.push_back(e.first);
+    std::sort(states.begin(), states.end(), [](const State& a, const State& b) {
+        return std::tie(a.playerTotal, a.dealerUpValue, a.usableAce,
+                        a.canDouble, a.pairValue, a.fromSplit,
+                        a.pendingHands, a.splitOriginValue) <
+               std::tie(b.playerTotal, b.dealerUpValue, b.usableAce,
+                        b.canDouble, b.pairValue, b.fromSplit,
+                        b.pendingHands, b.splitOriginValue);
+    });
+    for (const State& s : states) {
         f << s.playerTotal << ' ' << s.dealerUpValue << ' '
           << (s.usableAce ? 1 : 0) << ' ' << (s.canDouble ? 1 : 0) << ' '
-          << qAValue(s, Action::Stand) << ' '
-          << qAValue(s, Action::Hit)   << ' '
-          << qAValue(s, Action::Double) << ' '
-          << qBValue(s, Action::Stand) << ' '
-          << qBValue(s, Action::Hit)   << ' '
-          << qBValue(s, Action::Double) << '\n';
+          << s.pairValue << ' ' << (s.fromSplit ? 1 : 0) << ' '
+          << s.pendingHands << ' ' << s.splitOriginValue;
+        for (std::size_t i = 0; i < kActionCount; ++i)
+            f << ' ' << qAValue(s, static_cast<Action>(i));
+        for (std::size_t i = 0; i < kActionCount; ++i)
+            f << ' ' << qBValue(s, static_cast<Action>(i));
+        f << '\n';
+    }
+    f.close();
+    if (!f) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(temporary, destination, ec);
+    if (ec) {
+        std::filesystem::remove(temporary, ec);
+        return false;
     }
     return true;
 }
@@ -158,26 +192,62 @@ bool DoubleQLearningAgent::saveDual(const std::string& path) const {
 bool DoubleQLearningAgent::loadDual(const std::string& path) {
     std::ifstream f(path);
     if (!f) return false;
-    qA_.clear();
-    qB_.clear();
-    q_.clear();
+    std::unordered_map<State, QRow, StateHash> loadedA;
+    std::unordered_map<State, QRow, StateHash> loadedB;
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
         std::istringstream iss(line);
+        std::vector<double> values;
+        double value = 0.0;
+        while (iss >> value) values.push_back(value);
+        if (!iss.eof() || (values.size() != 10 && values.size() != 15 &&
+                           values.size() != 18))
+            return false;
+
         State s;
-        int ua = 0, cd = 0;
-        QRow a{}, b{};
-        if (iss >> s.playerTotal >> s.dealerUpValue >> ua >> cd
-                >> a[0] >> a[1] >> a[2]
-                >> b[0] >> b[1] >> b[2]) {
-            s.usableAce = ua != 0;
-            s.canDouble = cd != 0;
-            qA_[s] = a;
-            qB_[s] = b;
-            syncAveraged(s);
+        s.playerTotal = static_cast<int>(values[0]);
+        s.dealerUpValue = static_cast<int>(values[1]);
+        const int ua = static_cast<int>(values[2]);
+        const int cd = static_cast<int>(values[3]);
+        s.usableAce = ua != 0;
+        s.canDouble = cd != 0;
+        const bool v3 = values.size() == 18;
+        const bool v2 = values.size() == 15;
+        if (v2 || v3) s.pairValue = static_cast<int>(values[4]);
+        int fromSplit = 0;
+        if (v3) {
+            fromSplit = static_cast<int>(values[5]);
+            s.fromSplit = fromSplit != 0;
+            s.pendingHands = static_cast<int>(values[6]);
+            s.splitOriginValue = static_cast<int>(values[7]);
         }
+        if (s.playerTotal < 4 || s.playerTotal > 21 ||
+            s.dealerUpValue < 2 || s.dealerUpValue > 11 ||
+            (ua != 0 && ua != 1) || (cd != 0 && cd != 1) ||
+            (s.pairValue != 0 && (s.pairValue < 2 || s.pairValue > 11)) ||
+            (fromSplit != 0 && fromSplit != 1) ||
+            s.pendingHands < 0 || s.pendingHands > 31 ||
+            (s.splitOriginValue != 0 &&
+             (s.splitOriginValue < 2 || s.splitOriginValue > 11)))
+            return false;
+
+        QRow a{}, b{};
+        const std::size_t offset = v3 ? 8 : (v2 ? 5 : 4);
+        const std::size_t width = (v2 || v3) ? kActionCount : 3;
+        for (std::size_t i = 0; i < width; ++i) {
+            a[i] = values[offset + i];
+            b[i] = values[offset + width + i];
+            if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return false;
+        }
+        if (!loadedA.emplace(s, a).second || !loadedB.emplace(s, b).second)
+            return false;
     }
+    if (f.bad()) return false;
+    qA_.swap(loadedA);
+    qB_.swap(loadedB);
+    q_.clear();
+    for (const auto& entry : qA_) syncAveraged(entry.first);
     return true;
 }
 

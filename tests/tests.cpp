@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -150,7 +151,10 @@ static void testRulesAffectGame() {
         Environment::Step s = env.reset();
         while (!s.done) {
             for (Action a : s.legal) CHECK(a != Action::Double);
-            s = env.step(Action::Hit);
+            const Action action = std::find(s.legal.begin(), s.legal.end(), Action::Hit) !=
+                                      s.legal.end()
+                ? Action::Hit : s.legal.front();
+            s = env.step(action);
         }
     }
 }
@@ -187,6 +191,8 @@ static void testBasicStrategy() {
     BasicStrategyAgent bs;
     const std::vector<Action> all{Action::Stand, Action::Hit, Action::Double};
     const std::vector<Action> noDbl{Action::Stand, Action::Hit};
+    const std::vector<Action> withSplit{Action::Stand, Action::Hit, Action::Double,
+                                       Action::Surrender, Action::Split};
 
     CHECK(bs.act(State{20, 10, false, false}, noDbl) == Action::Stand);
     CHECK(bs.act(State{16, 10, false, false}, noDbl) == Action::Hit);
@@ -196,6 +202,56 @@ static void testBasicStrategy() {
     CHECK(bs.act(State{11,  6, false, true},  all)   == Action::Double);
     CHECK(bs.act(State{11,  6, false, false}, noDbl) == Action::Hit);   // can't double -> hit
     CHECK(bs.act(State{18,  6, true,  false}, noDbl) == Action::Stand); // soft 18 vs 6
+
+    // Pair rows are distinct from their hard-total fallback when Split is legal.
+    CHECK(bs.act(State{16, 10, false, true, 8}, withSplit) == Action::Split);
+    CHECK(bs.act(State{20,  6, false, true, 10}, withSplit) == Action::Stand);
+}
+
+static void testSplitHands() {
+    Rules r;
+    r.allowInsurance = false;
+    r.allowSurrender = false;
+    r.maxSplitHands = 4;
+
+    // Search deterministic shoes for a non-ace pair, then exercise the full
+    // split lifecycle. This avoids coupling the test to one shuffled shoe.
+    bool foundPair = false;
+    for (unsigned seed = 1; seed < 2000 && !foundPair; ++seed) {
+        Environment env(r, seed);
+        Environment::Step s = env.reset();
+        if (s.done || s.state.pairValue == 0 || s.state.pairValue == 11 ||
+            std::find(s.legal.begin(), s.legal.end(), Action::Split) == s.legal.end()) {
+            continue;
+        }
+
+        const Environment::Step afterSplit = env.step(Action::Split);
+        CHECK(afterSplit.reward == 0.0);
+        CHECK(env.playerHandCount() == 2);
+        CHECK(env.totalWager() == 2.0);
+        CHECK(env.playerHand(0).size() >= 2);
+        CHECK(env.playerHand(1).size() == 1 || afterSplit.done);
+        foundPair = true;
+
+        Environment::Step next = afterSplit;
+        while (!next.done) next = env.step(Action::Stand);
+        CHECK(std::isfinite(next.reward));
+        CHECK(env.done());
+    }
+    CHECK(foundPair);
+
+    // Splitting is a real rule switch, not merely a policy preference.
+    Rules disabled = r;
+    disabled.allowSplit = false;
+    bool checkedDisabled = false;
+    for (unsigned seed = 1; seed < 2000 && !checkedDisabled; ++seed) {
+        Environment env(disabled, seed);
+        const Environment::Step s = env.reset();
+        if (s.state.pairValue == 0 || s.done) continue;
+        CHECK(std::find(s.legal.begin(), s.legal.end(), Action::Split) == s.legal.end());
+        checkedDisabled = true;
+    }
+    CHECK(checkedDisabled);
 }
 
 static void testCountingAgent() {
@@ -234,6 +290,11 @@ static void testCountingAgent() {
     CHECK(c.decide(State{10, 10, false, true}, withDbl, 4.0) == Action::Double);
     CHECK(c.decide(State{10, 10, false, false}, hs, 4.0) == Action::Hit);
 
+    const std::vector<Action> withSplit{Action::Stand, Action::Hit, Action::Double,
+                                        Action::Split};
+    CHECK(c.decide(State{20, 5, false, true, 10}, withSplit, 5.0) == Action::Split);
+    CHECK(c.decide(State{20, 5, false, true, 10}, withSplit, 4.0) == Action::Stand);
+
     // 14 vs 10: surrender at 3 when surrender legal.
     CHECK(c.decide(State{14, 10, false, true}, withSurr, 3.0) == Action::Surrender);
     CHECK(c.decide(State{14, 10, false, false}, hs, 3.0) == Action::Hit);
@@ -244,6 +305,23 @@ static void testCountingAgent() {
     // Returned action is always legal.
     Action a = c.decide(State{11, 6, false, true}, all, 5.0);
     CHECK(a == Action::Stand || a == Action::Hit || a == Action::Double);
+}
+
+static void testMonteCarloReturns() {
+    const std::vector<double> returns =
+        MonteCarloAgent::returnsToGo({1.0, 2.0, 3.0}, 0.5);
+    CHECK(returns.size() == 3);
+    CHECK(std::abs(returns[0] - 2.75) < 1e-12);
+    CHECK(std::abs(returns[1] - 3.5) < 1e-12);
+    CHECK(std::abs(returns[2] - 3.0) < 1e-12);
+
+    bool rejected = false;
+    try {
+        (void)MonteCarloAgent::returnsToGo({1.0}, 1.1);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    CHECK(rejected);
 }
 
 static void testStrategyChart() {
@@ -555,7 +633,9 @@ int main() {
     testRulesAffectGame();
     testH17VsS17();
     testBasicStrategy();
+    testSplitHands();
     testCountingAgent();
+    testMonteCarloReturns();
     testStrategyChart();
     testPolicyAgreement();
     testDoubleQLearning();

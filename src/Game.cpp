@@ -15,11 +15,13 @@ Stats evaluate(const Agent& agent, long hands, const Rules& rules, unsigned seed
     for (long i = 0; i < hands; ++i) {
         Environment::Step step = env.reset();
         const bool natural = env.player().isBlackjack();
+        double roundReward = step.reward;
         while (!step.done) {
             const Action a = agent.act(step.state, step.legal);
             step = env.step(a);
+            roundReward += step.reward;
         }
-        stats.record(step.reward, natural && step.reward > 0.0);
+        stats.record(roundReward, natural && roundReward > 0.0);
     }
     return stats;
 }
@@ -39,12 +41,14 @@ Stats evaluateCounting(const CountingAgent& agent, long hands, const Rules& rule
             step = env.resolveInsurance(agent.takeInsurance(env.trueCount()));
         }
         const bool natural = env.player().isBlackjack();
+        double roundReward = step.reward;
         while (!step.done) {
             // Index plays use the post-deal true count (hole card still hidden).
             const Action a = agent.decide(step.state, step.legal, env.trueCount());
             step = env.step(a);
+            roundReward += step.reward;
         }
-        stats.record(step.reward * bet, natural && step.reward > 0.0);
+        stats.record(roundReward * bet, natural && roundReward > 0.0);
         stats.wagered += bet;
     }
     return stats;
@@ -55,22 +59,28 @@ void watch(const Agent& agent, int hands, const Rules& rules, unsigned seed) {
     for (int i = 0; i < hands; ++i) {
         std::cout << "\n--- Hand " << (i + 1) << "  (" << agent.name() << ") ---\n";
         Environment::Step s = env.reset();
+        double roundReward = s.reward;
         std::cout << "Dealer shows: " << env.dealerUpCard().toString() << "\n";
         std::cout << "Player:       " << env.player().toString() << "\n";
         if (env.insuranceOffered()) {
             std::cout << "   -> decline insurance\n";
             s = env.resolveInsurance(false);
+            roundReward += s.reward;
         }
         while (!s.done) {
             const Action a = agent.act(s.state, s.legal);
             std::cout << "   -> " << toString(a) << "\n";
             s = env.step(a);
+            roundReward += s.reward;
             if (!s.done) std::cout << "Player:       " << env.player().toString() << "\n";
         }
-        std::cout << "Final player: " << env.player().toString() << "\n";
+        for (std::size_t h = 0; h < env.playerHandCount(); ++h)
+            std::cout << "Player " << (h + 1) << ":      "
+                      << env.playerHand(h).toString() << "  ("
+                      << env.playerHandWager(h) << "x)\n";
         std::cout << "Dealer:       " << env.dealer().toString() << "\n";
-        const char* r = s.reward > 0.0 ? "WIN" : (s.reward < 0.0 ? "LOSE" : "PUSH");
-        std::cout << "Result: " << r << "  (" << s.reward << ")\n";
+        const char* r = roundReward > 0.0 ? "WIN" : (roundReward < 0.0 ? "LOSE" : "PUSH");
+        std::cout << "Result: " << r << "  (" << roundReward << ")\n";
     }
 }
 
@@ -78,12 +88,14 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
     Environment env(rules, seed);
     double bankroll = 0.0;
 
-    std::cout << "\nInteractive Blackjack -- commands: [h]it  [s]tand  [d]ouble  [r] surrender  [q]uit\n"
+    std::cout << "\nInteractive Blackjack -- commands: [h]it  [s]tand  [d]ouble  "
+                 "s[p]lit  [r] surrender  [q]uit\n"
                  "Dealer " << (rules.dealerHitsSoft17 ? "hits" : "stands on")
               << " soft 17. Blackjack pays " << rules.blackjackPayout << ":1.\n";
 
     while (true) {
         Environment::Step s = env.reset(true);
+        double roundReward = s.reward;
         std::cout << "\n=========================================\n";
         std::cout << "Dealer shows: " << env.dealerUpCard().toString() << "\n";
         std::cout << "Your hand:    " << env.player().toString() << "\n";
@@ -94,13 +106,14 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
             if (!std::getline(std::cin, ans)) return;
             const bool take = !ans.empty() && (ans[0] == 'y' || ans[0] == 'Y');
             s = env.resolveInsurance(take);
+            roundReward += s.reward;
             if (take) std::cout << "Insurance " << (take ? "taken" : "declined") << ".\n";
         }
 
         if (s.done) {                                  // opening natural
-            bankroll += s.reward;
-            const char* msg = s.reward > 0.0 ? "Blackjack! You win"
-                            : s.reward < 0.0 ? "Dealer has blackjack -- you lose"
+            bankroll += roundReward;
+            const char* msg = roundReward > 0.0 ? "Blackjack! You win"
+                            : roundReward < 0.0 ? "Dealer has blackjack -- you lose"
                                              : "Both blackjack -- push";
             std::cout << msg << ".  Bankroll: " << bankroll << "\n";
         } else {
@@ -109,7 +122,7 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
                     std::cout << "(hint: " << toString(advisor->act(s.state, s.legal))
                               << ")  ";
                 }
-                std::cout << "Action [h/s/d/r/q]: ";
+                std::cout << "Action [h/s/d/p/r/q]: ";
                 std::string line;
                 if (!std::getline(std::cin, line)) return;
                 const char c = line.empty() ? 's' : line[0];
@@ -123,6 +136,7 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
                 if (c == 'h' || c == 'H')      a = Action::Hit;
                 else if (c == 'd' || c == 'D') a = Action::Double;
                 else if (c == 'r' || c == 'R') a = Action::Surrender;
+                else if (c == 'p' || c == 'P') a = Action::Split;
 
                 if (a == Action::Double &&
                     std::find(s.legal.begin(), s.legal.end(), Action::Double) ==
@@ -136,15 +150,30 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
                     std::cout << "Can't surrender now -- standing instead.\n";
                     a = Action::Stand;
                 }
+                if (a == Action::Split &&
+                    std::find(s.legal.begin(), s.legal.end(), Action::Split) ==
+                        s.legal.end()) {
+                    std::cout << "Can't split now -- standing instead.\n";
+                    a = Action::Stand;
+                }
 
                 s = env.step(a);
-                std::cout << "Your hand:    " << env.player().toString() << "\n";
+                roundReward += s.reward;
+                if (!s.done) {
+                    std::cout << "Your hand " << (env.currentHandIndex() + 1) << "/"
+                              << env.playerHandCount() << ": "
+                              << env.player().toString() << "\n";
+                }
             }
+            for (std::size_t h = 0; h < env.playerHandCount(); ++h)
+                std::cout << "Your hand " << (h + 1) << ":  "
+                          << env.playerHand(h).toString() << "  ("
+                          << env.playerHandWager(h) << "x)\n";
             std::cout << "Dealer hand:  " << env.dealer().toString() << "\n";
-            bankroll += s.reward;
-            const char* r = s.reward > 0.0 ? "You WIN"
-                          : s.reward < 0.0 ? "You LOSE" : "PUSH";
-            std::cout << r << "  (" << (s.reward > 0.0 ? "+" : "") << s.reward
+            bankroll += roundReward;
+            const char* r = roundReward > 0.0 ? "You WIN"
+                          : roundReward < 0.0 ? "You LOSE" : "PUSH";
+            std::cout << r << "  (" << (roundReward > 0.0 ? "+" : "") << roundReward
                       << ").  Bankroll: " << bankroll << "\n";
         }
 

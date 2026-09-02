@@ -133,11 +133,13 @@ BankrollPath simulateBankroll(const CountingAgent& agent, double bankroll,
         if (env.insuranceOffered()) {
             step = env.resolveInsurance(agent.takeInsurance(env.trueCount()));
         }
+        double roundReward = step.reward;
         while (!step.done) {
             const Action a = agent.decide(step.state, step.legal, env.trueCount());
             step = env.step(a);
+            roundReward += step.reward;
         }
-        bankroll += step.reward * unit;
+        bankroll += roundReward * unit;
         path.hands = i + 1;
         path.minBank = std::min(path.minBank, bankroll);
         path.maxBank = std::max(path.maxBank, bankroll);
