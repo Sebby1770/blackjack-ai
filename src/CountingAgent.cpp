@@ -111,7 +111,8 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
         return std::find(legal.begin(), legal.end(), a) != legal.end();
     };
     const bool canDouble    = has(Action::Double);
-    const bool canSurrender = has(Action::Surrender);
+    const bool canSurrender = has(Action::Surrender) &&
+        !(enhc_ && s.dealerUpValue >= 10);
     const bool canSplit     = has(Action::Split);
 
     auto applies = [&](const IndexPlay& p) {
@@ -123,6 +124,13 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
         if (p.action == Action::Double && !canDouble) return false;
         if (p.action == Action::Surrender && !canSurrender) return false;
         if (p.action == Action::Split && !canSplit) return false;
+        // The shipped I18 thresholds were derived for a dealer peek (and also
+        // apply to OBO). They must not force extra ENHC wager exposure against
+        // a possible natural; the rules-aware base strategy handles the cell.
+        if (enhcLoseAll_ && s.dealerUpValue >= 10 &&
+            (p.action == Action::Double || p.action == Action::Split)) {
+            return false;
+        }
         return p.atLeast ? (tc >= p.threshold) : (tc < p.threshold);
     };
 

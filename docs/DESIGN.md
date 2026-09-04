@@ -8,8 +8,8 @@ decisions were made. It complements the inline comments in the headers.
 1. A correct, well-factored Blackjack engine in idiomatic C++17.
 2. Five reinforcement-learning agents that learn good play from self-play alone
    (Q-Learning, Double Q-Learning, SARSA, Expected SARSA, Monte Carlo), with
-   late surrender, insurance, and multi-hand split play represented by one
-   shared environment.
+   late surrender, insurance, multi-hand split play, and both US-peek and
+   European no-hole-card dealing represented by one shared environment.
 3. A hand-coded basic-strategy benchmark to measure them against.
 4. Reproducible, scriptable evaluation with CSV/SQL persistence (`--seed`),
    machine-readable `--json` summaries, and HTML strategy-chart export.
@@ -138,6 +138,32 @@ zero immediate reward but creates another wager. Monte Carlo stores each
 transition reward and updates first visits with a return-to-go, preserving the
 credit assignment across split hands and partial settlements.
 
+### Dealer hole-card timing and wager liability
+
+`Rules::holeCardRule` selects one of two real table procedures:
+
+- `UsPeek` (the backward-compatible default) deals a face-down dealer card on
+  the opening deal. A ten or ace is checked for blackjack before player action,
+  and that card joins the Hi-Lo count only when revealed.
+- `EuropeanNoHoleCard` deals only three opening cards. Player hits, doubles,
+  and split-box draws therefore consume cards before the dealer receives a
+  second card. Insurance remains unresolved until that card is dealt.
+
+If the delayed card completes dealer blackjack,
+`DealerBlackjackRule::LoseAllBets` collects every split/double wager.
+`OriginalBetsOnly` (OBO) instead collects one original unit and returns added
+money. Each internal `PlayerHand` tracks its share of the original wager, so
+resplits and doubles settle correctly without changing the learner's compact
+state or the stable five-action policy format. Optional money on a busted box is
+held provisionally until any delayed natural is resolved, then either returned
+under OBO or charged once.
+
+The rules-aware basic agent suppresses the affected wager-increasing ENHC plays
+against an unresolved ten/ace (with 11-vs-10 and A,A-vs-10 exceptions). OBO keeps
+the US-peek action strategy because extra wagers are protected. The infinite-
+deck EV helper also conditions US decisions on a successful peek and prices
+traditional ENHC versus OBO double liability separately.
+
 ## Card counting
 
 `CountingAgent` is the one agent that ends up ahead of the house. The shoe
@@ -156,8 +182,9 @@ Because counting needs information beyond a single hand (the shoe's count), it i
 driven by `evaluateCounting`, which reads the true count *before* each deal to
 size the bet, rather than the count-blind `evaluate`.
 
-The dealer's hole card is deliberately hidden from the running count until it is
-revealed, matching live play. The count is an evaluator-side feature rather than
+In a US game the dealer's hole card is deliberately hidden from the running
+count until reveal. In ENHC no second card exists yet; it is dealt and counted
+only after player action. The count is an evaluator-side feature rather than
 part of the compact tabular state, so learned agents remain reproducible while
 the counting agent can still size bets and apply indices.
 
@@ -175,12 +202,13 @@ rediscover basic strategy.
   number of pending boxes, but not the complete shoe composition or every other
   hand's cards. This keeps the table tractable; the environment still performs
   exact per-hand settlement and exposes the full rules through `Rules`.
-- **Late surrender is original-hand only.** This matches the common US-style
-  rule implemented here; split boxes can hit, double (when DAS is enabled), or
-  stand, but cannot surrender.
+- **Late surrender is original-hand only.** Split boxes can hit, double (when
+  DAS is enabled), or stand, but cannot surrender. ENHC does not offer late
+  surrender against a ten/ace because dealer blackjack is still unresolved.
 - **Configurable rules, sensible defaults.** Deck count, S17/H17, blackjack
-  payout, doubling, and shoe penetration live in `Rules`; the defaults model a
-  common 6-deck, S17, 3:2 game with 80 % penetration.
+  payout, actions, dealer-card timing/liability, and shoe penetration live in
+  `Rules`; the defaults remain a common 6-deck, S17, 3:2 US-peek game with 80 %
+  penetration.
 - **Even-money payouts** except naturals (3:2). Keeps the RL reward signal
   clean while still rewarding blackjacks correctly.
 - **Tabular, not neural.** The state space is small enough that a table is both

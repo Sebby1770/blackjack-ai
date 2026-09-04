@@ -27,7 +27,7 @@ using namespace blackjack;
 
 namespace {
 
-constexpr const char* kVersion = "1.8.0";
+constexpr const char* kVersion = "1.9.0";
 
 // ----- tiny argument helpers ------------------------------------------------
 
@@ -54,7 +54,8 @@ double argDouble(const std::vector<std::string>& a, const std::string& flag, dou
     return def;
 }
 
-// Build a Rules from CLI flags: --decks N, --h17, --payout X, --no-double.
+// Build a Rules from CLI flags. US peek remains the default; --enhc models a
+// European no-hole-card game and --enhc-obo protects added split/double bets.
 Rules parseRules(const std::vector<std::string>& a) {
     Rules r;
     r.numDecks         = static_cast<int>(argLong(a, "--decks", r.numDecks));
@@ -69,6 +70,13 @@ Rules parseRules(const std::vector<std::string>& a) {
                                                r.maxSplitHands));
     if (hasFlag(a, "--resplit-aces")) r.resplitAces = true;
     if (hasFlag(a, "--hit-split-aces")) r.hitSplitAces = true;
+    if (hasFlag(a, "--enhc") || hasFlag(a, "--enhc-obo") ||
+        hasFlag(a, "--obo")) {
+        r.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    }
+    if (hasFlag(a, "--enhc-obo") || hasFlag(a, "--obo")) {
+        r.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+    }
     r.penetration = argDouble(a, "--penetration", r.penetration);
     return r;
 }
@@ -110,6 +118,13 @@ void rulesLine(const Rules& r) {
               << ", split " << (r.allowSplit ? "up to " +
                     std::to_string(r.maxSplitHands) + " hands" : "off")
               << ", DAS " << (r.doubleAfterSplit ? "on" : "off")
+              << ", "
+              << (r.holeCardRule == HoleCardRule::UsPeek
+                      ? "US peek"
+                      : (r.dealerBlackjackRule ==
+                                 DealerBlackjackRule::OriginalBetsOnly
+                             ? "ENHC OBO"
+                             : "ENHC all-bets"))
               << ", pen " << r.penetration << ".\n";
 }
 
@@ -804,6 +819,7 @@ void usage() {
         "                          --no-surrender  --no-insurance  --penetration F\n"
         "                          --no-split  --no-das  --max-split-hands N\n"
         "                          --resplit-aces  --hit-split-aces\n"
+        "                          --enhc [--obo] | --enhc-obo\n"
         "Reproducibility:          --seed N   (default 2024 for train/eval)\n"
         "Machine-readable:         --json     (train / eval / compare / demo / indices)\n"
         "Training feedback:        --progress (every 10%) or --progress-every N\n";

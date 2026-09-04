@@ -19,7 +19,7 @@ to do based on the cards on the table. The project explores how an agent can
 *discover* near-optimal Blackjack play through simulated trial and error — and how
 counting cards tips the game in the player's favour.
 
-**Version 1.8.0**
+**Version 1.9.0**
 
 **Live table:** [https://sebby1770.github.io/blackjack-ai/](https://sebby1770.github.io/blackjack-ai/)
 
@@ -122,11 +122,12 @@ mirrors:
 | Parallel evaluation                 | ✅ Implemented | `std::thread` in compare / demo                  |
 | Reproducible runs (`--seed`)        | ✅ Implemented | Seeded `Deck` / `Environment` / agent RNG        |
 | Machine learning (learned policy)   | ✅ Implemented | Self-play training + greedy evaluation           |
-| Configurable casino rules           | ✅ Implemented | `Rules` (decks, H17/S17, payout, double, surrender) |
+| Configurable casino rules           | ✅ Implemented | `Rules` (decks, H17/S17, payout, actions, hole-card policy) |
 | Late surrender                      | ✅ Implemented | Opening two-card decision, −0.5 units (v1.3)     |
 | Honest Hi-Lo (hidden hole card)     | ✅ Implemented | Hole card counted only when revealed (v1.3)      |
 | Insurance / even money              | ✅ Implemented | Ace-up peek; counter takes at TC ≥ +3 (v1.4)     |
 | Split hands / multi-hand settlement | ✅ Implemented | Up to 4 hands, DAS, resplit-ace and split-ace rules (v1.8) |
+| US peek / European no-hole-card      | ✅ Implemented | ENHC all-bets and original-bets-only liability (v1.9) |
 | Infinite-deck EV (`ev`)             | ✅ Implemented | Stand/hit/double/surrender values (v1.4)         |
 | Bankroll / ruin sim (`ruin`)        | ✅ Implemented | Counting agent path until ruin or cap (v1.4)     |
 | DBMS / SQL                          | ✅ Implemented | SQLite persistence + `sql/schema.sql`            |
@@ -156,6 +157,16 @@ one class, so every agent and the evaluator share identical logic.
 box in table order, supports configurable double-after-split, resplitting and
 split-ace rules, settles every live hand against one dealer hand, and reports
 incremental rewards so tabular and Monte Carlo agents receive correct credit.
+
+Version 1.9 also models the two major dealer-card procedures. The default
+`UsPeek` game takes a hidden card and checks a ten/ace before player action.
+`EuropeanNoHoleCard` (ENHC) leaves the dealer with one card until every player
+box finishes, so player hits genuinely come before the dealer's second card.
+Traditional ENHC collects all split/double wagers when that delayed card
+makes blackjack; the configurable **original-bets-only (OBO)** variant protects
+the added money, including optional stakes on busted boxes once the natural is
+resolved. Deferred insurance/even money and Hi-Lo visibility follow the
+same dealing order.
 
 ### Q-Learning
 
@@ -235,7 +246,10 @@ agent that ends up ahead of the house.
 ### Basic strategy (benchmark)
 
 `BasicStrategyAgent` encodes the textbook hard/soft/double table. It learns
-nothing — it exists to measure how close the learners get to expert play.
+nothing — it exists to measure how close the learners get to expert play. It is
+rules-aware: traditional ENHC uses the conservative no-hole-card decisions for
+11 vs A, 8,8 vs 10/A, and A,A vs A, while OBO retains US-peek strategy
+because the additional wagers are protected.
 
 ---
 
@@ -252,7 +266,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure   # run the unit tests
 ./build/blackjack                             # launch
-./build/blackjack version                     # → blackjack 1.8.0
+./build/blackjack version                     # → blackjack 1.9.0
 ```
 
 ### Make (no CMake needed)
@@ -308,6 +322,9 @@ Run with no arguments for an interactive menu. Or drive it from the command line
 
 # Change the rules of any command:
 ./blackjack compare --decks 2 --h17 --payout 1.2     # 2-deck, H17, 6:5 blackjack
+./blackjack eval basic --hands 500000 --enhc          # ENHC: all added bets exposed
+./blackjack eval basic --hands 500000 --enhc-obo      # ENHC: added bets protected
+./blackjack ev --player 11 --dealer 10 --enhc --json  # rule-aware action EVs
 
 # Infinite-deck action values and a counting bankroll path:
 ./blackjack ev --player 16 --dealer 10
@@ -396,7 +413,10 @@ invariants (including H17 vs S17), basic-strategy and counting decisions,
 strategy-chart / export generation (including HTML), policy agreement,
 Double Q / SARSA / Expected SARSA checks, save/load round trips, and a learning
 check that Q / Double-Q / SARSA / Expected SARSA / Monte Carlo all beat the
-random baseline. It runs on every push via **GitHub Actions** on Linux and macOS.
+random baseline. ENHC tests cover three-card opening order, delayed dealer
+blackjack, visible-card counting, deferred insurance/even money, surrender
+legality, strategy changes, and all-bets versus OBO settlement for both doubles
+and splits. It runs on every push via **GitHub Actions** on Linux and macOS.
 
 ```bash
 ctest --test-dir build --output-on-failure

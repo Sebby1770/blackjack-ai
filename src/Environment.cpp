@@ -27,6 +27,10 @@ double Environment::totalWager() const {
         [](double total, const PlayerHand& hand) { return total + hand.wager; });
 }
 
+bool Environment::usesEuropeanNoHoleCard() const {
+    return rules_.holeCardRule == HoleCardRule::EuropeanNoHoleCard;
+}
+
 bool Environment::canDoubleNow() const {
     const PlayerHand& hand = hands_.at(currentHand_);
     if (!rules_.allowDouble || hand.cards.size() != 2 || hand.doubled)
@@ -37,10 +41,13 @@ bool Environment::canDoubleNow() const {
 
 bool Environment::canSurrenderNow() const {
     const PlayerHand& hand = hands_.at(currentHand_);
-    // Late surrender is available only on the untouched original hand after
-    // the US hole-card peek, never after a split.
-    return rules_.allowSurrender && hands_.size() == 1 && !hand.fromSplit &&
-           hand.cards.size() == 2 && !hand.doubled;
+    // Late surrender is available only on the untouched original hand, never
+    // after a split. In ENHC a ten/ace up-card has not been cleared of
+    // blackjack, so late surrender is not available against those up-cards.
+    const bool unresolvedNatural = usesEuropeanNoHoleCard() &&
+        dealerUpCard().value() >= 10;
+    return rules_.allowSurrender && !unresolvedNatural && hands_.size() == 1 &&
+           !hand.fromSplit && hand.cards.size() == 2 && !hand.doubled;
 }
 
 bool Environment::canSplitNow() const {
@@ -106,15 +113,20 @@ Environment::Step Environment::reset(bool offerInsurance) {
     done_ = false;
     holeHidden_ = false;
     insuranceOffered_ = false;
+    insuranceTaken_ = false;
     insurancePnl_ = 0.0;
+    pendingBustLiability_ = 0.0;
 
-    // Standard order: player, dealer up, player, dealer hole. Only observable
-    // cards affect Hi-Lo until revealHole().
+    // US order: player, dealer up, player, dealer hole. ENHC stops after the
+    // third card; player hits/splits/doubles consume cards before the dealer's
+    // second card is dealt at settlement.
     hands_[0].cards.add(deck_.deal(true));
     dealer_.add(deck_.deal(true));
     hands_[0].cards.add(deck_.deal(true));
-    dealer_.add(deck_.deal(false));
-    holeHidden_ = true;
+    if (!usesEuropeanNoHoleCard()) {
+        dealer_.add(deck_.deal(false));
+        holeHidden_ = true;
+    }
 
     const bool playerBJ = player().isBlackjack();
     const bool dealerAce = dealerUpCard().isAce();
@@ -122,6 +134,18 @@ Environment::Step Environment::reset(bool offerInsurance) {
         insuranceOffered_ = true;
         if (offerInsurance) return {observe(), 0.0, false, {}};
         return resolveInsurance(false);
+    }
+
+    // With ENHC only a player natural needs immediate resolution. A possible
+    // dealer natural otherwise remains unknown until player action is over.
+    if (usesEuropeanNoHoleCard()) {
+        if (!playerBJ) return {observe(), 0.0, false, legalActions()};
+        if (dealerUpCard().value() < 10) {
+            hands_[0].finished = true;
+            done_ = true;
+            return {observe(), rules_.blackjackPayout, true, {}};
+        }
+        revealHole();
     }
 
     const bool dealerBJ = dealer_.isBlackjack();
@@ -166,6 +190,31 @@ Environment::Step Environment::resolveInsurance(bool take) {
     }
     insuranceOffered_ = false;
 
+    if (usesEuropeanNoHoleCard()) {
+        insuranceTaken_ = take;
+        const bool playerBJ = player().isBlackjack();
+        if (!playerBJ)
+            return {observe(), 0.0, false, legalActions()};
+
+        // Match the US path's explicit even-money contract: lock in one unit
+        // regardless of both the eventual dealer card and configured natural
+        // payout, while still consuming/counting that dealer card.
+        revealHole();
+        if (take) {
+            hands_[0].finished = true;
+            done_ = true;
+            insuranceTaken_ = false;
+            insurancePnl_ = 0.0;
+            return {observe(), 1.0, true, {}};
+        }
+
+        settleDeferredInsurance();
+        hands_[0].finished = true;
+        done_ = true;
+        const double main = dealer_.isBlackjack() ? 0.0 : rules_.blackjackPayout;
+        return {observe(), settle(main), true, {}};
+    }
+
     const bool playerBJ = player().isBlackjack();
     const bool dealerBJ = dealer_.isBlackjack();
     if (take && playerBJ) {
@@ -182,9 +231,18 @@ Environment::Step Environment::resolveInsurance(bool take) {
 }
 
 void Environment::revealHole() {
+    if (usesEuropeanNoHoleCard() && dealer_.cards().size() == 1) {
+        dealer_.add(deck_.deal(true));
+        return;
+    }
     if (!holeHidden_) return;
     if (dealer_.cards().size() >= 2) deck_.count(dealer_.cards()[1]);
     holeHidden_ = false;
+}
+
+void Environment::settleDeferredInsurance() {
+    if (!usesEuropeanNoHoleCard() || !insuranceTaken_) return;
+    insurancePnl_ = dealer_.isBlackjack() ? 1.0 : -0.5;
 }
 
 Environment::Step Environment::advanceOrSettle(double immediateReward) {
@@ -211,8 +269,22 @@ Environment::Step Environment::advanceOrSettle(double immediateReward) {
         }
     }
     if (!anyLive) {
-        revealHole();
-        return {observe(), immediateReward + settle(0.0), true, {}};
+        // A US hole card is always exposed at round end. ENHC need not draw a
+        // second card after every player busts unless insurance or provisional
+        // OBO split/double money still needs a dealer-blackjack result.
+        if (!usesEuropeanNoHoleCard() || insuranceTaken_ ||
+            pendingBustLiability_ > 0.0) {
+            revealHole();
+        }
+        settleDeferredInsurance();
+        const double additionalBustLoss =
+            usesEuropeanNoHoleCard() &&
+                    rules_.dealerBlackjackRule ==
+                        DealerBlackjackRule::OriginalBetsOnly &&
+                    dealer_.isBlackjack()
+                ? 0.0 : -pendingBustLiability_;
+        pendingBustLiability_ = 0.0;
+        return {observe(), immediateReward + settle(additionalBustLoss), true, {}};
     }
     return {observe(), immediateReward + playOutDealer(), true, {}};
 }
@@ -232,7 +304,9 @@ Environment::Step Environment::step(Action action) {
     if (action == Action::Surrender) {
         hand.finished = true;
         done_ = true;
-        revealHole();
+        // ENHC late surrender is offered only when the up-card cannot make a
+        // natural, so no dealer second card is needed to settle it.
+        if (!usesEuropeanNoHoleCard()) revealHole();
         return {observe(), settle(-0.5 * hand.wager), true, {}};
     }
 
@@ -245,6 +319,7 @@ Environment::Step Environment::step(Action action) {
         PlayerHand left;
         left.cards.add(leftCard);
         left.wager = wager;
+        left.originalWager = hand.originalWager;
         left.fromSplit = true;
         left.splitAce = aces;
         left.splitOriginValue = hand.splitOriginValue != 0
@@ -253,6 +328,7 @@ Environment::Step Environment::step(Action action) {
         PlayerHand right;
         right.cards.add(rightCard);
         right.wager = wager;
+        right.originalWager = 0.0;
         right.fromSplit = true;
         right.splitAce = aces;
         right.splitOriginValue = left.splitOriginValue;
@@ -272,7 +348,15 @@ Environment::Step Environment::step(Action action) {
         hand.cards.add(deck_.deal(true));
         if (hand.cards.isBust()) {
             hand.finished = true;
-            return advanceOrSettle(-hand.wager);
+            double bustLoss = -hand.wager;
+            if (usesEuropeanNoHoleCard() &&
+                rules_.dealerBlackjackRule ==
+                    DealerBlackjackRule::OriginalBetsOnly &&
+                dealerUpCard().value() >= 10) {
+                pendingBustLiability_ += hand.wager - hand.originalWager;
+                bustLoss = -hand.originalWager;
+            }
+            return advanceOrSettle(bustLoss);
         }
         return {observe(), 0.0, false, legalActions()};
     }
@@ -282,7 +366,17 @@ Environment::Step Environment::step(Action action) {
         hand.wager *= 2.0;
         hand.cards.add(deck_.deal(true));
         hand.finished = true;
-        return advanceOrSettle(hand.cards.isBust() ? -hand.wager : 0.0);
+        if (!hand.cards.isBust()) return advanceOrSettle();
+
+        double bustLoss = -hand.wager;
+        if (usesEuropeanNoHoleCard() &&
+            rules_.dealerBlackjackRule ==
+                DealerBlackjackRule::OriginalBetsOnly &&
+            dealerUpCard().value() >= 10) {
+            pendingBustLiability_ += hand.wager - hand.originalWager;
+            bustLoss = -hand.originalWager;
+        }
+        return advanceOrSettle(bustLoss);
     }
 
     hand.finished = true; // Stand
@@ -291,13 +385,32 @@ Environment::Step Environment::step(Action action) {
 
 double Environment::playOutDealer() {
     revealHole();
+    settleDeferredInsurance();
+
+    // In ENHC this is the first point at which the dealer can be known to have
+    // blackjack. Traditional tables collect every live split/double wager;
+    // OBO protects the added money and collects just the original stake. Bust
+    // losses were already emitted as earlier transition rewards.
+    if (usesEuropeanNoHoleCard() && dealer_.isBlackjack()) {
+        double main = 0.0;
+        for (const PlayerHand& hand : hands_) {
+            if (hand.cards.isBust()) continue;
+            main -= rules_.dealerBlackjackRule ==
+                            DealerBlackjackRule::OriginalBetsOnly
+                ? hand.originalWager : hand.wager;
+        }
+        pendingBustLiability_ = 0.0; // optional busted stakes are pushed too
+        return settle(main);
+    }
+
     while (dealer_.value() < 17 ||
            (rules_.dealerHitsSoft17 && dealer_.value() == 17 && dealer_.isSoft())) {
         dealer_.add(deck_.deal(true));
     }
 
     const int dealerTotal = dealer_.value();
-    double main = 0.0;
+    double main = -pendingBustLiability_;
+    pendingBustLiability_ = 0.0;
     for (const PlayerHand& hand : hands_) {
         const int playerTotal = hand.cards.value();
         if (playerTotal > 21) continue; // bust was paid as an earlier transition

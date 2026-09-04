@@ -43,7 +43,8 @@ Stats evaluateCounting(const CountingAgent& agent, long hands, const Rules& rule
         const bool natural = env.player().isBlackjack();
         double roundReward = step.reward;
         while (!step.done) {
-            // Index plays use the post-deal true count (hole card still hidden).
+            // Index plays use the post-deal true count: the US hole is hidden,
+            // while under ENHC the dealer's second card is not dealt yet.
             const Action a = agent.decide(step.state, step.legal, env.trueCount());
             step = env.step(a);
             roundReward += step.reward;
@@ -92,6 +93,12 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
                  "s[p]lit  [r] surrender  [q]uit\n"
                  "Dealer " << (rules.dealerHitsSoft17 ? "hits" : "stands on")
               << " soft 17. Blackjack pays " << rules.blackjackPayout << ":1.\n";
+    std::cout << (rules.holeCardRule == HoleCardRule::UsPeek
+                      ? "Dealer uses US peek.\n"
+                      : (rules.dealerBlackjackRule ==
+                                 DealerBlackjackRule::OriginalBetsOnly
+                             ? "Dealer uses ENHC; added bets are protected (OBO).\n"
+                             : "Dealer uses ENHC; all bets lose to blackjack.\n"));
 
     while (true) {
         Environment::Step s = env.reset(true);

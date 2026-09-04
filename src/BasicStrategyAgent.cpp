@@ -10,7 +10,10 @@ Action BasicStrategyAgent::act(const State& state,
         return std::find(legal.begin(), legal.end(), action) != legal.end();
     };
     const bool canDouble = has(Action::Double);
-    const bool canSurrender = has(Action::Surrender);
+    // Synthetic chart states contain every opening action. Apply the same ENHC
+    // late-surrender restriction here that Environment applies at the table.
+    const bool canSurrender = has(Action::Surrender) &&
+        !(enhc_ && state.dealerUpValue >= 10);
     const bool canSplit = has(Action::Split);
     const int total = state.playerTotal;
     const int dealer = state.dealerUpValue;
@@ -34,6 +37,13 @@ Action BasicStrategyAgent::act(const State& state,
         } else if (pair == 3 || pair == 2) {
             split = doubleAfterSplit_ ? (dealer >= 2 && dealer <= 7)
                                       : (dealer >= 4 && dealer <= 7);
+        }
+        // Under traditional ENHC a dealer natural collects every split bet,
+        // so the strategy is deliberately more conservative against a ten or
+        // ace. A,A vs 10 remains the one profitable split exception. OBO has
+        // the same action strategy as a US-peek game and does not enter here.
+        if (enhcLoseAll_ && (dealer == 10 || dealer == 11)) {
+            if ((pair == 8) || (pair == 11 && dealer == 11)) split = false;
         }
         if (split) return Action::Split;
     }
@@ -81,6 +91,11 @@ Action BasicStrategyAgent::act(const State& state,
     if (total == 12)
         return (dealer >= 4 && dealer <= 6) ? Action::Stand : Action::Hit;
     if (total == 11) {
+        // A no-hole-card dealer natural would collect both units. With OBO the
+        // extra unit is protected, so the normal US-peek decision still holds.
+        // Against a ten, doubling remains narrowly better even with all-bets
+        // liability; the ENHC change is the ace cell.
+        if (enhcLoseAll_ && dealer == 11) return Action::Hit;
         if (dealer == 11 && !dealerHitsSoft17_) return Action::Hit;
         return dbl(Action::Hit);
     }

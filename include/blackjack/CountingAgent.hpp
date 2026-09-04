@@ -32,7 +32,11 @@ struct IndexPlay {
 class CountingAgent : public Agent {
 public:
     CountingAgent() = default;
-    explicit CountingAgent(const Rules& rules) : basic_(rules) {}
+    explicit CountingAgent(const Rules& rules)
+        : basic_(rules),
+          enhc_(rules.holeCardRule == HoleCardRule::EuropeanNoHoleCard),
+          enhcLoseAll_(enhc_ && rules.dealerBlackjackRule ==
+                                    DealerBlackjackRule::LoseAllBets) {}
 
     // Bet size in units as a function of the Hi-Lo true count (a 1x..12x spread).
     double betUnits(double trueCount) const;
@@ -62,6 +66,8 @@ public:
 
 private:
     BasicStrategyAgent basic_;
+    bool enhc_ = false;
+    bool enhcLoseAll_ = false;
 };
 
 } // namespace blackjack

@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.9.0 — 2026-09-04
+
+### Added
+- **European no-hole-card (ENHC)** dealing. The dealer receives one opening
+  card and takes the second only after every player box has acted, preserving
+  the real card order for hits, doubles, splits, and Hi-Lo visibility.
+- Both delayed-dealer-blackjack liability modes: traditional **all bets lose**
+  and **original bets only (OBO)**, with original-wager ownership retained
+  through doubles, splits, and resplits.
+- CLI rule switches `--enhc`, `--obo`, and `--enhc-obo`.
+- Deterministic coverage for deferred dealer naturals, insurance/even money,
+  surrender legality, visible-card count order, and double/split OBO protection.
+
+### Changed
+- `BasicStrategyAgent` now applies ENHC all-bets adjustments for 11 vs A,
+  8,8 vs 10/A, and A,A vs A; OBO retains the US-peek decisions.
+- Infinite-deck action EVs condition US decisions on a successful peek and
+  account separately for ENHC all-bets and OBO double liability.
+- Version string `kVersion` → `1.9.0`.
+
+### Fixed
+- Infinite-deck EV recursion now preserves a usable ace after drawing another
+  ace (for example A,A,6 is correctly treated as soft 18).
+- OBO now returns optional split/double stakes on busted boxes when another
+  live box causes the dealer's delayed blackjack to be resolved.
+
+### Compatibility
+- `Rules` still defaults to US peek, and the five-action state/policy format is
+  unchanged. Existing callers and v1.8 policy files continue to work.
+
 ## 1.8.0 — 2026-09-02
 
 ### Added

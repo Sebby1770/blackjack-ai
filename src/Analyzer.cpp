@@ -14,8 +14,22 @@ constexpr double P_TEN = 4.0 / 13.0;
 constexpr double P_RANK = 1.0 / 13.0;
 
 int addCard(int total, bool& soft, int v) {
+    // `soft` means an existing ace is still valued at 11. A new ace beside a
+    // usable ace contributes 1 without consuming that softness (A,A,6 is soft
+    // 18); beside a hard hand it becomes 11 only when that does not bust.
+    if (v == 11) {
+        if (soft) {
+            total += 1;
+        } else if (total + 11 <= 21) {
+            total += 11;
+            soft = true;
+        } else {
+            total += 1;
+        }
+        return total;
+    }
+
     total += v;
-    if (v == 11) soft = true;
     if (total > 21 && soft) {
         total -= 10;
         soft = false;
@@ -56,11 +70,32 @@ Dist dealerFrom(int total, bool soft, bool h17, Dist memo[22][2], char seen[22][
     return p;
 }
 
-Dist dealerDist(int up, bool h17) {
+struct DealerModel {
+    Dist nonBlackjack{}; // unnormalised; sums to 1 - blackjack
+    double blackjack = 0.0;
+};
+
+DealerModel dealerModel(int up, bool h17) {
     Dist memo[22][2]{};
     char seen[22][2]{};
-    bool soft = (up == 11);
-    return dealerFrom(up, soft, h17, memo, seen);
+    DealerModel model;
+    auto hole = [&](int value, double probability) {
+        const bool natural = (up == 11 && value == 10) ||
+                             (up == 10 && value == 11);
+        if (natural) {
+            model.blackjack += probability;
+            return;
+        }
+        bool soft = (up == 11);
+        const int total = addCard(up, soft, value);
+        const Dist outcome = dealerFrom(total, soft, h17, memo, seen);
+        for (std::size_t i = 0; i < outcome.size(); ++i)
+            model.nonBlackjack[i] += probability * outcome[i];
+    };
+    for (int value = 2; value <= 9; ++value) hole(value, P_RANK);
+    hole(10, P_TEN);
+    hole(11, P_RANK);
+    return model;
 }
 
 double vsDealer(int player, const std::array<double, 6>& d) {
@@ -73,6 +108,14 @@ double vsDealer(int player, const std::array<double, 6>& d) {
         else if (player < t) ev -= pt;
     }
     return ev;
+}
+
+double decisionOutcome(int player, const DealerModel& dealer, bool afterPeek) {
+    if (!afterPeek) return vsDealer(player, dealer.nonBlackjack) - dealer.blackjack;
+    const double nonBlackjack = 1.0 - dealer.blackjack;
+    return nonBlackjack > 0.0
+        ? vsDealer(player, dealer.nonBlackjack) / nonBlackjack
+        : -1.0;
 }
 
 } // namespace
@@ -88,9 +131,12 @@ ActionEV infiniteDeckEV(int playerTotal, int dealerUp, bool soft,
     if (dealerUp < 2) dealerUp = 2;
     if (dealerUp > 11) dealerUp = 11;
 
-    const auto dist = dealerDist(dealerUp, rules.dealerHitsSoft17);
-    ev.stand = vsDealer(playerTotal, dist);
-    ev.surrender = rules.allowSurrender ? -0.5 : ev.stand;
+    const DealerModel dealer = dealerModel(dealerUp, rules.dealerHitsSoft17);
+    const bool afterPeek = rules.holeCardRule == HoleCardRule::UsPeek;
+    ev.stand = decisionOutcome(playerTotal, dealer, afterPeek);
+    const bool surrenderLegal = rules.allowSurrender &&
+        (afterPeek || dealerUp < 10);
+    ev.surrender = surrenderLegal ? -0.5 : ev.stand;
 
     // One-card hit, then stand.
     double hit = 0.0;
@@ -98,13 +144,43 @@ ActionEV infiniteDeckEV(int playerTotal, int dealerUp, bool soft,
         bool s = soft;
         int t = addCard(playerTotal, s, v);
         if (t > 21) hit += p * -1.0;
-        else hit += p * vsDealer(t, dist);
+        else hit += p * decisionOutcome(t, dealer, afterPeek);
     };
     for (int v = 2; v <= 9; ++v) take(v, P_RANK);
     take(10, P_TEN);
     take(11, P_RANK);
     ev.hit = hit;
-    ev.doubleDown = rules.allowDouble ? (2.0 * hit) : ev.stand;
+
+    if (!rules.allowDouble) {
+        ev.doubleDown = ev.stand;
+    } else {
+        double doubled = 0.0;
+        auto doubleCard = [&](int value, double probability) {
+            bool nextSoft = soft;
+            const int total = addCard(playerTotal, nextSoft, value);
+            if (total > 21) {
+                doubled += probability * -2.0;
+                return;
+            }
+            if (afterPeek) {
+                doubled += probability * 2.0 *
+                    decisionOutcome(total, dealer, true);
+                return;
+            }
+
+            const double blackjackLoss =
+                rules.dealerBlackjackRule ==
+                        DealerBlackjackRule::OriginalBetsOnly
+                    ? -1.0 : -2.0;
+            doubled += probability *
+                (2.0 * vsDealer(total, dealer.nonBlackjack) +
+                 dealer.blackjack * blackjackLoss);
+        };
+        for (int value = 2; value <= 9; ++value) doubleCard(value, P_RANK);
+        doubleCard(10, P_TEN);
+        doubleCard(11, P_RANK);
+        ev.doubleDown = doubled;
+    }
     return ev;
 }
 
