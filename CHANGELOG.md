@@ -38,7 +38,6 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   table with the C++ binary. `tests/web_app.test.js` drives the page
   controller through a fake DOM for 600 hint-following rounds, split aces and
   counting bets.
-
 - `scripts/benchmark.py` (Codex): runs `compare` across independent training
   seeds and writes `manifest.json`, `raw-runs.json`, a Student-t
   `summary.json`, and `SHA256SUMS`. It now records and passes through the
@@ -65,8 +64,8 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   TC ≥ −1, 6,6 vs 2 stood at TC ≥ 3. Only pair rows apply to a pair it splits.
   The browser counting hints follow the same two rules.
 - Loading a pre-surrender policy (v1 single table, 1.7 dual tables) gave
-  surrender a Q of 0.0, so the agent surrendered every losing hand; it now
-  loads at its known −0.5. Policy files with no rows, or with fractional or
+  surrender a Q of 0.0, so the agent surrendered whenever it could and every
+  other action had a negative value; it now loads at its known −0.5. Policy files with no rows, or with fractional or
   out-of-range state columns, are rejected instead of loading as empty.
 - `resolveInsurance` throws when no insurance is on offer or the round is
   over, instead of returning a silent no-op step.
@@ -82,6 +81,10 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   `"\\.d$"` reaching cpack as `".d$"`, and the ignore list now names the real
   generated files (`stats.csv`, `*.policy`, root binaries) instead of
   `run_stats.csv` and `policies/`.
+- Counting results move with the two counter fixes and the fresh-shoe bet:
+  `eval count --hands 3000000 --seed 2024` went from +0.0276 to +0.0297 units
+  per hand (SE about 0.0025, so within noise) with the average bet down from
+  2.08 to 2.02 units. Not re-measured per fix.
 - The browser splits 8,8 against an ace under H17, as `BasicStrategyAgent`
   does; Codex's draft surrendered it, the one cell where the two engines
   disagreed.
