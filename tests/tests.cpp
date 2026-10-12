@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,19 @@ int g_failures = 0;
             ++g_failures;                                                    \
         }                                                                    \
     } while (0)
+
+static bool hasAction(const std::vector<Action>& legal, Action action) {
+    return std::find(legal.begin(), legal.end(), action) != legal.end();
+}
+
+static double finishByStanding(Environment& env, Environment::Step step) {
+    double reward = step.reward;
+    while (!step.done) {
+        step = env.step(Action::Stand);
+        reward += step.reward;
+    }
+    return reward;
+}
 
 static void testCards() {
     CHECK(Card(Rank::Ace, Suit::Spades).value() == 11);
@@ -150,7 +164,10 @@ static void testRulesAffectGame() {
         Environment::Step s = env.reset();
         while (!s.done) {
             for (Action a : s.legal) CHECK(a != Action::Double);
-            s = env.step(Action::Hit);
+            const Action action = std::find(s.legal.begin(), s.legal.end(), Action::Hit) !=
+                                      s.legal.end()
+                ? Action::Hit : s.legal.front();
+            s = env.step(action);
         }
     }
 }
@@ -187,6 +204,8 @@ static void testBasicStrategy() {
     BasicStrategyAgent bs;
     const std::vector<Action> all{Action::Stand, Action::Hit, Action::Double};
     const std::vector<Action> noDbl{Action::Stand, Action::Hit};
+    const std::vector<Action> withSplit{Action::Stand, Action::Hit, Action::Double,
+                                       Action::Surrender, Action::Split};
 
     CHECK(bs.act(State{20, 10, false, false}, noDbl) == Action::Stand);
     CHECK(bs.act(State{16, 10, false, false}, noDbl) == Action::Hit);
@@ -196,6 +215,56 @@ static void testBasicStrategy() {
     CHECK(bs.act(State{11,  6, false, true},  all)   == Action::Double);
     CHECK(bs.act(State{11,  6, false, false}, noDbl) == Action::Hit);   // can't double -> hit
     CHECK(bs.act(State{18,  6, true,  false}, noDbl) == Action::Stand); // soft 18 vs 6
+
+    // Pair rows are distinct from their hard-total fallback when Split is legal.
+    CHECK(bs.act(State{16, 10, false, true, 8}, withSplit) == Action::Split);
+    CHECK(bs.act(State{20,  6, false, true, 10}, withSplit) == Action::Stand);
+}
+
+static void testSplitHands() {
+    Rules r;
+    r.allowInsurance = false;
+    r.allowSurrender = false;
+    r.maxSplitHands = 4;
+
+    // Search deterministic shoes for a non-ace pair, then exercise the full
+    // split lifecycle. This avoids coupling the test to one shuffled shoe.
+    bool foundPair = false;
+    for (unsigned seed = 1; seed < 2000 && !foundPair; ++seed) {
+        Environment env(r, seed);
+        Environment::Step s = env.reset();
+        if (s.done || s.state.pairValue == 0 || s.state.pairValue == 11 ||
+            std::find(s.legal.begin(), s.legal.end(), Action::Split) == s.legal.end()) {
+            continue;
+        }
+
+        const Environment::Step afterSplit = env.step(Action::Split);
+        CHECK(afterSplit.reward == 0.0);
+        CHECK(env.playerHandCount() == 2);
+        CHECK(env.totalWager() == 2.0);
+        CHECK(env.playerHand(0).size() >= 2);
+        CHECK(env.playerHand(1).size() == 1 || afterSplit.done);
+        foundPair = true;
+
+        Environment::Step next = afterSplit;
+        while (!next.done) next = env.step(Action::Stand);
+        CHECK(std::isfinite(next.reward));
+        CHECK(env.done());
+    }
+    CHECK(foundPair);
+
+    // Splitting is a real rule switch, not merely a policy preference.
+    Rules disabled = r;
+    disabled.allowSplit = false;
+    bool checkedDisabled = false;
+    for (unsigned seed = 1; seed < 2000 && !checkedDisabled; ++seed) {
+        Environment env(disabled, seed);
+        const Environment::Step s = env.reset();
+        if (s.state.pairValue == 0 || s.done) continue;
+        CHECK(std::find(s.legal.begin(), s.legal.end(), Action::Split) == s.legal.end());
+        checkedDisabled = true;
+    }
+    CHECK(checkedDisabled);
 }
 
 static void testCountingAgent() {
@@ -234,6 +303,11 @@ static void testCountingAgent() {
     CHECK(c.decide(State{10, 10, false, true}, withDbl, 4.0) == Action::Double);
     CHECK(c.decide(State{10, 10, false, false}, hs, 4.0) == Action::Hit);
 
+    const std::vector<Action> withSplit{Action::Stand, Action::Hit, Action::Double,
+                                        Action::Split};
+    CHECK(c.decide(State{20, 5, false, true, 10}, withSplit, 5.0) == Action::Split);
+    CHECK(c.decide(State{20, 5, false, true, 10}, withSplit, 4.0) == Action::Stand);
+
     // 14 vs 10: surrender at 3 when surrender legal.
     CHECK(c.decide(State{14, 10, false, true}, withSurr, 3.0) == Action::Surrender);
     CHECK(c.decide(State{14, 10, false, false}, hs, 3.0) == Action::Hit);
@@ -244,6 +318,23 @@ static void testCountingAgent() {
     // Returned action is always legal.
     Action a = c.decide(State{11, 6, false, true}, all, 5.0);
     CHECK(a == Action::Stand || a == Action::Hit || a == Action::Double);
+}
+
+static void testMonteCarloReturns() {
+    const std::vector<double> returns =
+        MonteCarloAgent::returnsToGo({1.0, 2.0, 3.0}, 0.5);
+    CHECK(returns.size() == 3);
+    CHECK(std::abs(returns[0] - 2.75) < 1e-12);
+    CHECK(std::abs(returns[1] - 3.5) < 1e-12);
+    CHECK(std::abs(returns[2] - 3.0) < 1e-12);
+
+    bool rejected = false;
+    try {
+        (void)MonteCarloAgent::returnsToGo({1.0}, 1.1);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    CHECK(rejected);
 }
 
 static void testStrategyChart() {
@@ -408,9 +499,9 @@ static void testExpectedSarsaFinite() {
     CHECK(es.statesLearned() > 0);
 }
 
-// The complete published multi-deck, dealer-stands-soft-17 basic strategy
-// chart, restricted to the actions this engine supports (no splits, no
-// surrender), with doubling allowed on any first two cards.
+// The complete published multi-deck, dealer-stands-soft-17, double-after-split
+// basic strategy chart: hard and soft totals with doubling allowed on any
+// first two cards, then the pair-splitting table.
 //
 // Every cell is written from the published chart, not from what this agent
 // returns -- the same discipline that matters anywhere a reference table is
@@ -418,7 +509,8 @@ static void testExpectedSarsaFinite() {
 // ace sit wrong: it doubled against every upcard, where S17 strategy hits
 // against the ace (measured at -0.011 EV per occurrence over 500k hands).
 //
-// Columns are dealer upcards 2,3,4,5,6,7,8,9,10,A. 'S'=stand 'H'=hit 'D'=double.
+// Columns are dealer upcards 2,3,4,5,6,7,8,9,10,A.
+// 'S'=stand 'H'=hit 'D'=double 'P'=split.
 static void testBasicStrategyFullChart() {
     struct Row { int total; const char* cells; };
 
@@ -447,10 +539,34 @@ static void testBasicStrategyFullChart() {
         {13, "HHHDDHHHHH"},   // A,2
     };
 
+    // Pair rows are indexed by card value (11 = A,A). A non-'P' cell is the
+    // play the hand gets as an unsplit total, so 5,5 doubles like hard 10.
+    static const Row kPairs[] = {
+        {11, "PPPPPPPPPP"},   // A,A
+        {10, "SSSSSSSSSS"},   // 10,10
+        { 9, "PPPPPSPPSS"},   // 9,9: stand vs 7, 10, A
+        { 8, "PPPPPPPPPP"},   // 8,8: split, even where hard 16 surrenders
+        { 7, "PPPPPPHHHH"},
+        { 6, "PPPPPHHHHH"},
+        { 5, "DDDDDDDDHH"},   // never split 5s: play hard 10
+        { 4, "HHHPPHHHHH"},   // DAS only
+        { 3, "PPPPPPHHHH"},
+        { 2, "PPPPPPHHHH"},
+    };
+
+    // The rows that change when doubling after a split is not allowed.
+    static const Row kPairsNoDas[] = {
+        {6, "HPPPPHHHHH"},
+        {4, "HHHHHHHHHH"},
+        {3, "HHPPPPHHHH"},
+        {2, "HHPPPPHHHH"},
+    };
+
     auto expected = [](char c) {
         switch (c) {
             case 'S': return Action::Stand;
             case 'D': return Action::Double;
+            case 'P': return Action::Split;
             default:  return Action::Hit;
         }
     };
@@ -484,6 +600,39 @@ static void testBasicStrategyFullChart() {
         }
     }
 
+    // Pairs are asked with every opening action legal, as at the table, so
+    // the split must also win over surrendering 8,8 against 9, 10 and A.
+    const std::vector<Action> opening{Action::Stand, Action::Hit, Action::Double,
+                                      Action::Surrender, Action::Split};
+    Rules noDasRules;
+    noDasRules.doubleAfterSplit = false;
+    const BasicStrategyAgent noDas(noDasRules);
+
+    auto checkPairs = [&](const BasicStrategyAgent& agent, const Row* rows,
+                          std::size_t count, const char* label) {
+        for (std::size_t r = 0; r < count; ++r) {
+            const int pair = rows[r].total;
+            const State base = (pair == 11) ? State{12, 0, true, true, 11}
+                                            : State{2 * pair, 0, false, true, pair};
+            for (int i = 0; i < 10; ++i) {
+                State st = base;
+                st.dealerUpValue = (i == 9) ? 11 : i + 2;
+                if (agent.act(st, opening) != expected(rows[r].cells[i])) {
+                    std::cerr << "FAIL " << label << " pair "
+                              << (pair == 11 ? "A" : std::to_string(pair))
+                              << " vs "
+                              << (st.dealerUpValue == 11
+                                      ? "A" : std::to_string(st.dealerUpValue))
+                              << ": expected " << rows[r].cells[i] << "\n";
+                    ++g_failures;
+                }
+            }
+        }
+    };
+    checkPairs(bs, kPairs, sizeof(kPairs) / sizeof(kPairs[0]), "DAS");
+    checkPairs(noDas, kPairsNoDas, sizeof(kPairsNoDas) / sizeof(kPairsNoDas[0]),
+               "no-DAS");
+
     // With three or more cards doubling is illegal, so every D cell must fall
     // back to the right non-double action -- hit for hard totals, but stand
     // for soft 18, where the alternative to doubling is standing pat.
@@ -493,6 +642,61 @@ static void testBasicStrategyFullChart() {
     CHECK(bs.act(State{9, 4, false, false}, noDbl) == Action::Hit);
     CHECK(bs.act(State{18, 4, true, false}, noDbl) == Action::Stand);
     CHECK(bs.act(State{17, 4, true, false}, noDbl) == Action::Hit);
+}
+
+// Hard 11 against a dealer ace is the one cell where the peek rule, the
+// liability rule and the soft-17 rule all meet. US peek hits under S17 and
+// doubles under H17; ENHC with all bets lost hits under both; OBO refunds the
+// extra unit, so it plays exactly as US peek for the same soft-17 rule. Every
+// other upcard doubles in all six games.
+static void testHard11VersusAceByRules() {
+    struct Case {
+        HoleCardRule hole;
+        DealerBlackjackRule liability;
+        bool h17;
+        Action vsAce;
+        const char* label;
+    };
+    static const Case kCases[] = {
+        {HoleCardRule::UsPeek, DealerBlackjackRule::LoseAllBets, false,
+         Action::Hit, "US peek S17"},
+        {HoleCardRule::UsPeek, DealerBlackjackRule::LoseAllBets, true,
+         Action::Double, "US peek H17"},
+        {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::LoseAllBets,
+         false, Action::Hit, "ENHC all-bets S17"},
+        {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::LoseAllBets,
+         true, Action::Hit, "ENHC all-bets H17"},
+        {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::OriginalBetsOnly,
+         false, Action::Hit, "ENHC OBO S17"},
+        {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::OriginalBetsOnly,
+         true, Action::Double, "ENHC OBO H17"},
+    };
+
+    const std::vector<Action> opening{Action::Stand, Action::Hit, Action::Double,
+                                      Action::Surrender};
+    const std::vector<Action> noDbl{Action::Stand, Action::Hit};
+    for (const Case& c : kCases) {
+        Rules r;
+        r.holeCardRule = c.hole;
+        r.dealerBlackjackRule = c.liability;
+        r.dealerHitsSoft17 = c.h17;
+        const BasicStrategyAgent agent(r);
+        for (int up = 2; up <= 11; ++up) {
+            const Action want = (up == 11) ? c.vsAce : Action::Double;
+            if (agent.act(State{11, up, false, true}, opening) != want) {
+                std::cerr << "FAIL hard 11 vs "
+                          << (up == 11 ? "A" : std::to_string(up)) << " under "
+                          << c.label << ": expected " << toString(want) << "\n";
+                ++g_failures;
+            }
+            // Past the first two cards every one of those doubles is a hit.
+            CHECK(agent.act(State{11, up, false, false}, noDbl) == Action::Hit);
+        }
+    }
+
+    // The default-constructed agent is the US-peek S17 game.
+    CHECK(BasicStrategyAgent{}.act(State{11, 11, false, true}, opening) ==
+          Action::Hit);
 }
 
 static void testBasicStrategyNearBreakEven() {
@@ -624,6 +828,275 @@ static void testLateSurrender() {
     CHECK(bs.act(State{16, 10, false, true}, {Action::Stand, Action::Hit}) == Action::Hit);
 }
 
+static void testEuropeanNoHoleCardTiming() {
+    Rules enhc;
+    enhc.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    enhc.allowInsurance = false;
+    enhc.allowSurrender = false;
+    enhc.allowSplit = false;
+
+    bool foundDealerNatural = false;
+    for (unsigned seed = 1; seed < 5000 && !foundDealerNatural; ++seed) {
+        Environment european(enhc, seed);
+        Environment::Step e = european.reset();
+        if (e.done || european.dealerUpCard().value() < 10) continue;
+
+        // ENHC deals exactly three opening cards. Standing consumes no player
+        // card, so the eventual dealer second card is the US game's hole card.
+        CHECK(european.dealer().size() == 1);
+        int visibleCount = Deck::hiLoValue(european.dealerUpCard());
+        for (const Card& card : european.player().cards())
+            visibleCount += Deck::hiLoValue(card);
+        CHECK(european.runningCount() == visibleCount);
+        const double europeanReward = finishByStanding(european, e);
+        if (!european.dealer().isBlackjack()) continue;
+
+        foundDealerNatural = true;
+        CHECK(europeanReward == -1.0);
+        CHECK(european.dealer().size() == 2);
+        CHECK(european.runningCount() ==
+              visibleCount + Deck::hiLoValue(european.dealer().cards()[1]));
+
+        Rules us = enhc;
+        us.holeCardRule = HoleCardRule::UsPeek;
+        Environment american(us, seed);
+        const Environment::Step a = american.reset();
+        CHECK(a.done);                     // caught before any player decision
+        CHECK(a.reward == -1.0);
+        CHECK(american.dealer().isBlackjack());
+    }
+    CHECK(foundDealerNatural);
+
+    // The next shoe card belongs to a player hit, not to a pre-dealt dealer
+    // hole. Compare identical shoes: standing gives that card to the dealer;
+    // hitting consumes the exact same card for the player first.
+    bool verifiedPlayerDrawOrder = false;
+    for (unsigned seed = 1; seed < 5000 && !verifiedPlayerDrawOrder; ++seed) {
+        Environment standEnv(enhc, seed);
+        Environment hitEnv(enhc, seed);
+        Environment::Step standStep = standEnv.reset();
+        Environment::Step hitStep = hitEnv.reset();
+        if (standStep.done || !hasAction(hitStep.legal, Action::Hit)) continue;
+
+        finishByStanding(standEnv, standStep);
+        if (standEnv.dealer().size() < 2) continue;
+        const Card nextCard = standEnv.dealer().cards()[1];
+
+        hitStep = hitEnv.step(Action::Hit);
+        if (hitEnv.player().isBust()) continue;
+        CHECK(hitEnv.player().size() == 3);
+        CHECK(hitEnv.player().cards()[2].rank() == nextCard.rank());
+        CHECK(hitEnv.player().cards()[2].suit() == nextCard.suit());
+        finishByStanding(hitEnv, hitStep);
+        CHECK(hitEnv.dealer().size() >= 2);
+        verifiedPlayerDrawOrder = true;
+    }
+    CHECK(verifiedPlayerDrawOrder);
+}
+
+static void testEnhcDoubleAndSplitLiability() {
+    Rules all;
+    all.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    all.dealerBlackjackRule = DealerBlackjackRule::LoseAllBets;
+    all.allowInsurance = false;
+    all.allowSurrender = false;
+    all.allowSplit = false;
+
+    Rules obo = all;
+    obo.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+
+    bool foundDoubleNatural = false;
+    for (unsigned seed = 1; seed < 10000 && !foundDoubleNatural; ++seed) {
+        Environment allDouble(all, seed);
+        Environment oboDouble(obo, seed);
+        Environment::Step a = allDouble.reset();
+        Environment::Step b = oboDouble.reset();
+        CHECK(a.done == b.done);
+        if (a.done || !hasAction(a.legal, Action::Double) ||
+            allDouble.dealerUpCard().value() < 10) {
+            continue;
+        }
+
+        a = allDouble.step(Action::Double);
+        b = oboDouble.step(Action::Double);
+        if (!allDouble.dealer().isBlackjack() || allDouble.player().isBust())
+            continue;
+
+        foundDoubleNatural = true;
+        CHECK(a.done && b.done);
+        CHECK(a.reward == -2.0);            // original + double stake collected
+        CHECK(b.reward == -1.0);            // added double stake protected
+        CHECK(allDouble.totalWager() == 2.0);
+        CHECK(oboDouble.totalWager() == 2.0);
+    }
+    CHECK(foundDoubleNatural);
+
+    // OBO protects the added double stake even if the player busts before the
+    // dealer's delayed natural is known. The engine therefore settles that
+    // portion only after drawing the dealer's second card.
+    Environment oboBust(obo, 31337);
+    bool foundBustedDoubleNatural = false;
+    for (int round = 0; round < 30000 && !foundBustedDoubleNatural; ++round) {
+        Environment::Step s = oboBust.reset();
+        if (s.done || oboBust.dealerUpCard().value() < 10 ||
+            !hasAction(s.legal, Action::Double)) {
+            finishByStanding(oboBust, s);
+            continue;
+        }
+        s = oboBust.step(Action::Double);
+        if (!oboBust.player().isBust() || !oboBust.dealer().isBlackjack())
+            continue;
+        foundBustedDoubleNatural = true;
+        CHECK(s.done);
+        CHECK(s.reward == -1.0);
+        CHECK(oboBust.dealer().size() == 2);
+    }
+    CHECK(foundBustedDoubleNatural);
+
+    all.allowDouble = false;
+    all.allowSplit = true;
+    all.maxSplitHands = 2;
+    obo = all;
+    obo.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+    bool foundSplitNatural = false;
+    for (unsigned seed = 1; seed < 30000 && !foundSplitNatural; ++seed) {
+        Environment allSplit(all, seed);
+        Environment oboSplit(obo, seed);
+        Environment::Step a = allSplit.reset();
+        Environment::Step b = oboSplit.reset();
+        if (a.done || !hasAction(a.legal, Action::Split) ||
+            a.state.pairValue == 11 || allSplit.dealerUpCard().value() < 10) {
+            continue;
+        }
+
+        a = allSplit.step(Action::Split);
+        b = oboSplit.step(Action::Split);
+        const double allReward = finishByStanding(allSplit, a);
+        const double oboReward = finishByStanding(oboSplit, b);
+        if (!allSplit.dealer().isBlackjack()) continue;
+
+        foundSplitNatural = true;
+        CHECK(allSplit.playerHandCount() == 2);
+        CHECK(allReward == -2.0);            // both split boxes exposed
+        CHECK(oboReward == -1.0);            // one original bet, one returned
+    }
+    CHECK(foundSplitNatural);
+}
+
+static void testEnhcInsuranceAndSurrender() {
+    Rules rules;
+    rules.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    rules.allowInsurance = true;
+    rules.allowSplit = false;
+    rules.allowDouble = false;
+
+    Environment env(rules, 411);
+    bool foundInsuredNatural = false;
+    bool foundTenWithoutSurrender = false;
+    bool foundAceWithoutSurrender = false;
+    bool foundNineWithSurrender = false;
+    for (int round = 0; round < 20000 &&
+         !(foundInsuredNatural && foundTenWithoutSurrender &&
+           foundAceWithoutSurrender &&
+           foundNineWithSurrender); ++round) {
+        Environment::Step s = env.reset(true);
+        const int up = env.dealerUpCard().value();
+        if (!s.done && up == 10)
+            foundTenWithoutSurrender =
+                !hasAction(s.legal, Action::Surrender) ||
+                foundTenWithoutSurrender;
+        if (!s.done && up == 9)
+            foundNineWithSurrender =
+                hasAction(s.legal, Action::Surrender) ||
+                foundNineWithSurrender;
+
+        if (env.insuranceOffered() && !env.player().isBlackjack()) {
+            CHECK(env.dealer().size() == 1);
+            s = env.resolveInsurance(true);
+            CHECK(!s.done);
+            CHECK(env.dealer().size() == 1); // still no peek after buying it
+            CHECK(!hasAction(s.legal, Action::Surrender));
+            foundAceWithoutSurrender = true;
+            const double reward = finishByStanding(env, s);
+            if (env.dealer().isBlackjack()) {
+                foundInsuredNatural = true;
+                CHECK(reward == 0.0);        // -1 main +1 insurance profit
+            }
+        } else {
+            if (env.insuranceOffered()) {
+                s = env.resolveInsurance(false);
+                if (!s.done) {
+                    CHECK(!hasAction(s.legal, Action::Surrender));
+                    foundAceWithoutSurrender = true;
+                }
+            }
+            finishByStanding(env, s);
+        }
+    }
+    CHECK(foundInsuredNatural);
+    CHECK(foundTenWithoutSurrender);
+    CHECK(foundAceWithoutSurrender);
+    CHECK(foundNineWithSurrender);
+
+    // Buying insurance on a player natural is even money: the deferred ENHC
+    // outcome is exactly +1 whether or not the dealer's eventual card is a ten.
+    Environment evenMoney(rules, 917);
+    bool foundEvenMoney = false;
+    for (int round = 0; round < 30000 && !foundEvenMoney; ++round) {
+        Environment::Step s = evenMoney.reset(true);
+        if (evenMoney.insuranceOffered() && evenMoney.player().isBlackjack()) {
+            CHECK(evenMoney.dealer().size() == 1);
+            s = evenMoney.resolveInsurance(true);
+            CHECK(s.done);
+            CHECK(s.reward == 1.0);
+            CHECK(evenMoney.dealer().size() == 2);
+            foundEvenMoney = true;
+        } else {
+            if (evenMoney.insuranceOffered()) s = evenMoney.resolveInsurance(false);
+            finishByStanding(evenMoney, s);
+        }
+    }
+    CHECK(foundEvenMoney);
+}
+
+static void testEnhcBasicStrategy() {
+    Rules enhc;
+    enhc.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    enhc.dealerBlackjackRule = DealerBlackjackRule::LoseAllBets;
+    enhc.dealerHitsSoft17 = true;
+    BasicStrategyAgent european(enhc);
+
+    Rules obo = enhc;
+    obo.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+    BasicStrategyAgent protectedBets(obo);
+    const std::vector<Action> legal{Action::Stand, Action::Hit, Action::Double,
+                                    Action::Split};
+    const std::vector<Action> syntheticChartLegal{
+        Action::Stand, Action::Hit, Action::Double, Action::Surrender,
+        Action::Split};
+
+    CHECK(european.act(State{11, 10, false, true}, legal) == Action::Double);
+    CHECK(protectedBets.act(State{11, 10, false, true}, legal) == Action::Double);
+    CHECK(european.act(State{11, 11, false, true}, legal) == Action::Hit);
+    CHECK(protectedBets.act(State{11, 11, false, true}, legal) == Action::Double);
+    CHECK(european.act(State{16, 10, false, true, 8}, legal) == Action::Hit);
+    CHECK(european.act(State{16, 10, false, true, 8}, syntheticChartLegal) ==
+          Action::Hit);
+    CHECK(protectedBets.act(State{16, 10, false, true, 8}, legal) == Action::Split);
+    CHECK(european.act(State{12, 11, true, true, 11}, legal) == Action::Hit);
+    CHECK(protectedBets.act(State{12, 11, true, true, 11}, legal) == Action::Split);
+    CHECK(european.act(State{12, 10, true, true, 11}, legal) == Action::Split);
+
+    Rules us;
+    const ActionEV usEv = infiniteDeckEV(11, 10, false, us);
+    const ActionEV enhcEv = infiniteDeckEV(11, 10, false, enhc);
+    const ActionEV oboEv = infiniteDeckEV(11, 10, false, obo);
+    CHECK(enhcEv.doubleDown < usEv.doubleDown);
+    CHECK(enhcEv.doubleDown > enhcEv.hit);
+    CHECK(oboEv.doubleDown > enhcEv.doubleDown);
+    CHECK(enhcEv.surrender == enhcEv.stand); // unresolved natural: not legal
+}
+
 static void testPolicyRoundTrip() {
     QLearningAgent q;
     q.train(50000);
@@ -643,7 +1116,10 @@ int main() {
     testH17VsS17();
     testBasicStrategy();
     testBasicStrategyFullChart();
+    testHard11VersusAceByRules();
+    testSplitHands();
     testCountingAgent();
+    testMonteCarloReturns();
     testStrategyChart();
     testPolicyAgreement();
     testDoubleQLearning();
@@ -658,6 +1134,10 @@ int main() {
     testUncountedDeal();
     testHoleCardNotCountedUntilReveal();
     testLateSurrender();
+    testEuropeanNoHoleCardTiming();
+    testEnhcDoubleAndSplitLiability();
+    testEnhcInsuranceAndSurrender();
+    testEnhcBasicStrategy();
     testPolicyRoundTrip();
 
     if (g_failures == 0) {

@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.9.0 — 2026-09-04
+
+### Added
+- **European no-hole-card (ENHC)** dealing. The dealer receives one opening
+  card and takes the second only after every player box has acted, preserving
+  the real card order for hits, doubles, splits, and Hi-Lo visibility.
+- Both delayed-dealer-blackjack liability modes: traditional **all bets lose**
+  and **original bets only (OBO)**, with original-wager ownership retained
+  through doubles, splits, and resplits.
+- CLI rule switches `--enhc`, `--obo`, and `--enhc-obo`.
+- Deterministic coverage for deferred dealer naturals, insurance/even money,
+  surrender legality, visible-card count order, and double/split OBO protection.
+- `testBasicStrategyFullChart` (from 1.7.1) also asserts the published
+  multi-deck S17 DAS pair-splitting table — 10 pairs against 10 upcards, asked
+  with every opening action legal — plus the four pair rows that change
+  without DAS. Verified non-vacuous by mutation: splitting 9,9 against a 7
+  makes it fail.
+- `testHard11VersusAceByRules` pins the hard-11 row in all six games (US peek,
+  ENHC all bets, ENHC OBO, each under S17 and H17).
+
+### Changed
+- `BasicStrategyAgent` now applies ENHC all-bets adjustments for 11 vs A,
+  8,8 vs 10/A, and A,A vs A; OBO retains the US-peek decisions.
+- Hard 11 against an ace is decided in one place: hit under US-peek S17 (the
+  1.7.1 fix), double under US-peek H17, hit under ENHC all bets, and the
+  US-peek play for the same soft-17 rule under OBO.
+- Infinite-deck action EVs condition US decisions on a successful peek and
+  account separately for ENHC all-bets and OBO double liability.
+- Version string `kVersion` → `1.9.0`.
+
+### Fixed
+- Infinite-deck EV recursion now preserves a usable ace after drawing another
+  ace (for example A,A,6 is correctly treated as soft 18).
+- OBO now returns optional split/double stakes on busted boxes when another
+  live box causes the dealer's delayed blackjack to be resolved.
+
+### Compatibility
+- `Rules` still defaults to US peek, and the five-action state/policy format is
+  unchanged. Existing callers and v1.8 policy files continue to work.
+
+## 1.8.0 — 2026-09-02
+
+### Added
+- **Full split-hand support** in the C++ engine: up to four player hands,
+  table-order play, per-hand wagers, dealer settlement across live hands, and
+  incremental rewards for busts and doubles.
+- Configurable split rules: double-after-split, maximum hands, resplitting aces,
+  and hitting split aces. CLI switches include `--no-split`, `--no-das`,
+  `--max-split-hands`, `--resplit-aces`, and `--hit-split-aces`.
+- `Action::Split` and split context in the tabular state, with deterministic
+  five-action policy persistence and backward-compatible loaders.
+- Pair-aware basic strategy and counting indices, including 10,10 vs 5/6.
+- Monte Carlo return-to-go updates for correct credit assignment when one round
+  produces multiple transitions and hands.
+
+### Changed
+- Version string `kVersion` → `1.8.0`.
+- Strategy charts and CLI rule summaries now expose split-aware policies.
+
 ## 1.7.1
 
 ### Fixed

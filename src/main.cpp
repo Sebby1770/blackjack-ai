@@ -27,7 +27,7 @@ using namespace blackjack;
 
 namespace {
 
-constexpr const char* kVersion = "1.7.0";
+constexpr const char* kVersion = "1.9.0";
 
 // ----- tiny argument helpers ------------------------------------------------
 
@@ -54,7 +54,8 @@ double argDouble(const std::vector<std::string>& a, const std::string& flag, dou
     return def;
 }
 
-// Build a Rules from CLI flags: --decks N, --h17, --payout X, --no-double.
+// Build a Rules from CLI flags. US peek remains the default; --enhc models a
+// European no-hole-card game and --enhc-obo protects added split/double bets.
 Rules parseRules(const std::vector<std::string>& a) {
     Rules r;
     r.numDecks         = static_cast<int>(argLong(a, "--decks", r.numDecks));
@@ -63,6 +64,19 @@ Rules parseRules(const std::vector<std::string>& a) {
     if (hasFlag(a, "--no-double")) r.allowDouble = false;
     if (hasFlag(a, "--no-surrender")) r.allowSurrender = false;
     if (hasFlag(a, "--no-insurance")) r.allowInsurance = false;
+    if (hasFlag(a, "--no-split")) r.allowSplit = false;
+    if (hasFlag(a, "--no-das")) r.doubleAfterSplit = false;
+    r.maxSplitHands = static_cast<int>(argLong(a, "--max-split-hands",
+                                               r.maxSplitHands));
+    if (hasFlag(a, "--resplit-aces")) r.resplitAces = true;
+    if (hasFlag(a, "--hit-split-aces")) r.hitSplitAces = true;
+    if (hasFlag(a, "--enhc") || hasFlag(a, "--enhc-obo") ||
+        hasFlag(a, "--obo")) {
+        r.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    }
+    if (hasFlag(a, "--enhc-obo") || hasFlag(a, "--obo")) {
+        r.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+    }
     r.penetration = argDouble(a, "--penetration", r.penetration);
     return r;
 }
@@ -101,6 +115,16 @@ void rulesLine(const Rules& r) {
               << (r.allowDouble ? "allowed" : "off")
               << ", surrender " << (r.allowSurrender ? "late" : "off")
               << ", insurance " << (r.allowInsurance ? "on" : "off")
+              << ", split " << (r.allowSplit ? "up to " +
+                    std::to_string(r.maxSplitHands) + " hands" : "off")
+              << ", DAS " << (r.doubleAfterSplit ? "on" : "off")
+              << ", "
+              << (r.holeCardRule == HoleCardRule::UsPeek
+                      ? "US peek"
+                      : (r.dealerBlackjackRule ==
+                                 DealerBlackjackRule::OriginalBetsOnly
+                             ? "ENHC OBO"
+                             : "ENHC all-bets"))
               << ", pen " << r.penetration << ".\n";
 }
 
@@ -199,10 +223,10 @@ void prepareTabular(TabularAgent& agent, const std::string& in, long episodes,
 std::unique_ptr<Agent> makeAgent(const std::string& which, const std::string& in,
                                  long episodes, const Rules& rules, unsigned seed,
                                  long progressEvery = 0, bool quiet = false) {
-    if (which == "basic")  return std::make_unique<BasicStrategyAgent>();
-    if (which == "random") return std::make_unique<RandomAgent>();
+    if (which == "basic")  return std::make_unique<BasicStrategyAgent>(rules);
+    if (which == "random") return std::make_unique<RandomAgent>(seed);
     if (which == "count" || which == "counter")
-        return std::make_unique<CountingAgent>();
+        return std::make_unique<CountingAgent>(rules);
 
     if (which == "mc" || which == "montecarlo") {
         MonteCarloAgent::Config c; c.rules = rules; c.seed = seed;
@@ -293,9 +317,9 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     ExpectedSarsaAgent esarsa(esc); esarsa.train(episodes);
     if (!jsonMode) std::cout << "Training Monte-Carlo...\n";
     MonteCarloAgent mc(mcc);       mc.train(episodes);
-    BasicStrategyAgent basic;
-    RandomAgent random;
-    CountingAgent counter;
+    BasicStrategyAgent basic(rules);
+    RandomAgent random(seed + 17);
+    CountingAgent counter(rules);
 
     // Shared eval seed so every flat-bet agent sees the same shoe sequence.
     const unsigned evalSeed = seed + 1000;
@@ -403,7 +427,7 @@ int cmdTrain(const std::vector<std::string>& args, const Rules& rules, unsigned 
 
     double agree = -1.0;
     if (isLearnedAgent(which) || which == "basic") {
-        BasicStrategyAgent basic;
+        BasicStrategyAgent basic(rules);
         agree = policyAgreement(*agent, basic);
     }
 
@@ -451,7 +475,7 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
     const bool jsonMode = hasFlag(args, "--json");
 
     if (which == "count" || which == "counter") {
-        CountingAgent counter;
+        CountingAgent counter(rules);
         const Stats s = evaluateCounting(counter, hands, rules, seed);
         if (jsonMode) {
             std::cout << "{"
@@ -474,7 +498,7 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
 
     double agree = -1.0;
     if (isLearnedAgent(which) || which == "basic") {
-        BasicStrategyAgent basic;
+        BasicStrategyAgent basic(rules);
         agree = policyAgreement(*agent, basic);
     }
 
@@ -506,7 +530,7 @@ int cmdChart(const std::vector<std::string>& args, const Rules& rules, unsigned 
     auto agent = makeAgent(which, in, episodes, rules, seed, progressEvery);
     std::cout << "\n" << strategyChart(*agent);
     if (isLearnedAgent(which)) {
-        BasicStrategyAgent basic;
+        BasicStrategyAgent basic(rules);
         const double agree = policyAgreement(*agent, basic);
         std::cout << std::fixed << std::setprecision(2)
                   << "\nagreement_vs_basic: " << (agree * 100.0) << "%\n";
@@ -588,7 +612,7 @@ int cmdDemo(const Rules& rules, unsigned seed, bool jsonMode) {
     SarsaAgent sarsa(sc);         sarsa.train(episodes);
     ExpectedSarsaAgent es(esc);   es.train(episodes);
     MonteCarloAgent mc(mcc);      mc.train(episodes);
-    BasicStrategyAgent basic;
+    BasicStrategyAgent basic(rules);
 
     const unsigned evalSeed = seed + 1000;
     Stats sq, sd, ss, se, sm, sb;
@@ -640,9 +664,9 @@ int cmdDemo(const Rules& rules, unsigned seed, bool jsonMode) {
 }
 
 int interactiveMenu() {
-    std::unique_ptr<TabularAgent> trained;
-    BasicStrategyAgent basic;
     const Rules rules;
+    std::unique_ptr<TabularAgent> trained;
+    BasicStrategyAgent basic(rules);
 
     while (true) {
         std::cout << "\n";
@@ -793,6 +817,9 @@ void usage() {
         "\n"
         "Rule flags (any command): --decks N  --h17  --payout X  --no-double\n"
         "                          --no-surrender  --no-insurance  --penetration F\n"
+        "                          --no-split  --no-das  --max-split-hands N\n"
+        "                          --resplit-aces  --hit-split-aces\n"
+        "                          --enhc [--obo] | --enhc-obo\n"
         "Reproducibility:          --seed N   (default 2024 for train/eval)\n"
         "Machine-readable:         --json     (train / eval / compare / demo / indices)\n"
         "Training feedback:        --progress (every 10%) or --progress-every N\n";
@@ -818,7 +845,7 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
-    if (cmd == "play")    { BasicStrategyAgent advisor; playInteractive(&advisor, rules, seed); return 0; }
+    if (cmd == "play")    { BasicStrategyAgent advisor(rules); playInteractive(&advisor, rules, seed); return 0; }
     if (cmd == "compare") {
         const long episodes = argLong(args, "--episodes", 500000);
         return cmdCompare(episodes,
@@ -886,7 +913,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "ruin") {
-        CountingAgent counter;
+        CountingAgent counter(rules);
         const double bank = argDouble(args, "--bankroll", 200.0);
         const long hands = argLong(args, "--hands", 20000);
         const BankrollPath path = simulateBankroll(counter, bank, hands, rules, seed);

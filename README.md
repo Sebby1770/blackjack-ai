@@ -19,7 +19,7 @@ to do based on the cards on the table. The project explores how an agent can
 *discover* near-optimal Blackjack play through simulated trial and error — and how
 counting cards tips the game in the player's favour.
 
-**Version 1.7.0**
+**Version 1.9.0**
 
 **Live table:** [https://sebby1770.github.io/blackjack-ai/](https://sebby1770.github.io/blackjack-ai/)
 
@@ -114,7 +114,7 @@ mirrors:
 | SARSA / Expected SARSA              | ✅ Implemented | `SarsaAgent`, `ExpectedSarsaAgent`               |
 | Monte Carlo method                  | ✅ Implemented | `MonteCarloAgent`                                |
 | Card counting (Hi-Lo)               | ✅ Implemented | `CountingAgent` + shoe count in `Deck`           |
-| Illustrious 18 + Fab Four           | ✅ Implemented | `indexPlays()` / `blackjack indices` (v1.7)      |
+| Illustrious 18 + Fab Four           | ✅ Implemented | `indexPlays()` / `blackjack indices` (v1.7–1.8)  |
 | Policy agreement metric             | ✅ Implemented | `policyAgreement()` in `Chart`                   |
 | Strategy export (md/csv/html/txt)   | ✅ Implemented | `export-chart` CLI + `exportStrategyChart`       |
 | JSON CLI summaries (`--json`)       | ✅ Implemented | train / eval / compare / demo                    |
@@ -122,10 +122,12 @@ mirrors:
 | Parallel evaluation                 | ✅ Implemented | `std::thread` in compare / demo                  |
 | Reproducible runs (`--seed`)        | ✅ Implemented | Seeded `Deck` / `Environment` / agent RNG        |
 | Machine learning (learned policy)   | ✅ Implemented | Self-play training + greedy evaluation           |
-| Configurable casino rules           | ✅ Implemented | `Rules` (decks, H17/S17, payout, double, surrender) |
+| Configurable casino rules           | ✅ Implemented | `Rules` (decks, H17/S17, payout, actions, hole-card policy) |
 | Late surrender                      | ✅ Implemented | Opening two-card decision, −0.5 units (v1.3)     |
 | Honest Hi-Lo (hidden hole card)     | ✅ Implemented | Hole card counted only when revealed (v1.3)      |
 | Insurance / even money              | ✅ Implemented | Ace-up peek; counter takes at TC ≥ +3 (v1.4)     |
+| Split hands / multi-hand settlement | ✅ Implemented | Up to 4 hands, DAS, resplit-ace and split-ace rules (v1.8) |
+| US peek / European no-hole-card      | ✅ Implemented | ENHC all-bets and original-bets-only liability (v1.9) |
 | Infinite-deck EV (`ev`)             | ✅ Implemented | Stand/hit/double/surrender values (v1.4)         |
 | Bankroll / ruin sim (`ruin`)        | ✅ Implemented | Counting agent path until ruin or cap (v1.4)     |
 | DBMS / SQL                          | ✅ Implemented | SQLite persistence + `sql/schema.sql`            |
@@ -139,17 +141,32 @@ mirrors:
 
 ### State, actions, reward
 
-The learners see the classic compact Blackjack state and three actions:
+The learners see the classic compact Blackjack state and five actions:
 
 ```
-state   = (player total, dealer up-card, usable ace?, can double?)
-actions = { Stand, Hit, Double, Surrender }
-reward  = +1 win,  −1 loss,  0 push,  +1.5 natural,  ±2 after a Double,  −0.5 surrender
+state   = (player total, dealer up-card, usable ace?, can double?, pair/split context)
+actions = { Stand, Hit, Double, Surrender, Split }
+reward  = incremental betting-unit cash flows; sum Step::reward for a round
 ```
 
 The whole game is one small **Markov Decision Process**, exposed through a
 Gym-style `Environment` (`reset()` / `step(action)`). All the rules live in that
 one class, so every agent and the evaluator share identical logic.
+
+`Split` fans the round into independent player hands. The environment deals each
+box in table order, supports configurable double-after-split, resplitting and
+split-ace rules, settles every live hand against one dealer hand, and reports
+incremental rewards so tabular and Monte Carlo agents receive correct credit.
+
+Version 1.9 also models the two major dealer-card procedures. The default
+`UsPeek` game takes a hidden card and checks a ten/ace before player action.
+`EuropeanNoHoleCard` (ENHC) leaves the dealer with one card until every player
+box finishes, so player hits genuinely come before the dealer's second card.
+Traditional ENHC collects all split/double wagers when that delayed card
+makes blackjack; the configurable **original-bets-only (OBO)** variant protects
+the added money, including optional stakes on busted boxes once the natural is
+resolved. Deferred insurance/even money and Hi-Lo visibility follow the
+same dealing order.
 
 ### Q-Learning
 
@@ -218,10 +235,10 @@ The shoe maintains the **Hi-Lo running count** (2–6 → +1, 7–9 → 0, 10–
 
 - **spreads its bet 1×–12×**, betting big only once the true count clears the
   break-even point (~+1), which is where the player's edge becomes real;
-- **deviates from basic strategy** on the full Illustrious 18 the engine can
-  express (no pair splits) plus the Fab Four surrenders when late surrender is
-  on — e.g. stand on 16 vs 10 at TC ≥ 0, stand on 16 vs 9 at TC ≥ 5. Print the
-  table with `blackjack indices` (`--json` for a machine-readable array).
+- **deviates from basic strategy** on the full Illustrious 18 (including the
+  10,10 split indices vs 5/6) plus the Fab Four surrenders when late surrender
+  is on — e.g. stand on 16 vs 10 at TC ≥ 0, stand on 16 vs 9 at TC ≥ 5. Print
+  the table with `blackjack indices` (`--json` for a machine-readable array).
 
 The bet spread is where a counter's edge actually comes from, so this is the only
 agent that ends up ahead of the house.
@@ -229,7 +246,10 @@ agent that ends up ahead of the house.
 ### Basic strategy (benchmark)
 
 `BasicStrategyAgent` encodes the textbook hard/soft/double table. It learns
-nothing — it exists to measure how close the learners get to expert play.
+nothing — it exists to measure how close the learners get to expert play. It is
+rules-aware: traditional ENHC uses the conservative no-hole-card decisions for
+11 vs A, 8,8 vs 10/A, and A,A vs A, while OBO retains US-peek strategy
+because the additional wagers are protected.
 
 ---
 
@@ -246,7 +266,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure   # run the unit tests
 ./build/blackjack                             # launch
-./build/blackjack version                     # → blackjack 1.7.0
+./build/blackjack version                     # → blackjack 1.9.0
 ```
 
 ### Make (no CMake needed)
@@ -302,6 +322,9 @@ Run with no arguments for an interactive menu. Or drive it from the command line
 
 # Change the rules of any command:
 ./blackjack compare --decks 2 --h17 --payout 1.2     # 2-deck, H17, 6:5 blackjack
+./blackjack eval basic --hands 500000 --enhc          # ENHC: all added bets exposed
+./blackjack eval basic --hands 500000 --enhc-obo      # ENHC: added bets protected
+./blackjack ev --player 11 --dealer 10 --enhc --json  # rule-aware action EVs
 
 # Infinite-deck action values and a counting bankroll path:
 ./blackjack ev --player 16 --dealer 10
@@ -390,7 +413,10 @@ invariants (including H17 vs S17), basic-strategy and counting decisions,
 strategy-chart / export generation (including HTML), policy agreement,
 Double Q / SARSA / Expected SARSA checks, save/load round trips, and a learning
 check that Q / Double-Q / SARSA / Expected SARSA / Monte Carlo all beat the
-random baseline. It runs on every push via **GitHub Actions** on Linux and macOS.
+random baseline. ENHC tests cover three-card opening order, delayed dealer
+blackjack, visible-card counting, deferred insurance/even money, surrender
+legality, strategy changes, and all-bets versus OBO settlement for both doubles
+and splits. It runs on every push via **GitHub Actions** on Linux and macOS.
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -408,9 +434,6 @@ The parts of the original brief not yet built, kept honest as explicit next step
   shoe, the live count, and agent decisions, replacing the terminal front end.
 - **OpenCV card recognition** — read real cards from a webcam/image, map them to
   `Card` objects, and let the trained policy advise on a physical table.
-- **Splitting & insurance** — extend the action space and state for a full
-  ruleset (late surrender shipped in 1.3.0; insurance is still the big counting
-  EV leftover).
 - **Deep Q-Network** — swap the tabular Q-table for a small neural network to
   generalise across states and incorporate the count as a feature.
 

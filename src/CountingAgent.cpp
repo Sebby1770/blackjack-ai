@@ -20,8 +20,7 @@ double CountingAgent::betUnits(double tc) const {
 }
 
 std::vector<IndexPlay> CountingAgent::indexPlays() {
-    // Illustrious 18 (Wong), omitting insurance (see takeInsurance) and the
-    // two 10,10 pair-split indices (no split action in this engine):
+    // Illustrious 18 (Wong), with insurance handled by takeInsurance:
     //   16 vs 10  Stand  TC >= 0
     //   15 vs 10  Stand  TC >= 4
     //   10 vs 10  Double TC >= 4
@@ -43,6 +42,8 @@ std::vector<IndexPlay> CountingAgent::indexPlays() {
     //   15 vs 10  Surrender TC >= 0  (basic already surrenders when allowed)
     //   16 vs 9   Surrender TC >= -1 (basic already surrenders when allowed)
     return {
+        {20,  5, false, Action::Split,     5.0,  true,  "10,10 vs 5", 10},
+        {20,  6, false, Action::Split,     4.0,  true,  "10,10 vs 6", 10},
         {16, 10, false, Action::Stand,     0.0,  true,  "16 vs 10"},
         {15, 10, false, Action::Stand,     4.0,  true,  "15 vs 10"},
         {10, 10, false, Action::Double,    4.0,  true,  "10 vs 10"},
@@ -78,6 +79,7 @@ std::string CountingAgent::exportIndexPlays(bool json) {
                << ",\"playerTotal\":" << p.playerTotal
                << ",\"dealerUp\":" << p.dealerUp
                << ",\"soft\":" << (p.soft ? "true" : "false")
+               << ",\"pairValue\":" << p.pairValue
                << ",\"action\":\"" << toString(p.action) << "\""
                << ",\"threshold\":" << p.threshold
                << ",\"atLeast\":" << (p.atLeast ? "true" : "false")
@@ -87,7 +89,7 @@ std::string CountingAgent::exportIndexPlays(bool json) {
         return os.str();
     }
 
-    os << "Illustrious 18 + Fab Four (no pair splits; insurance is TC >= +3)\n";
+    os << "Illustrious 18 + Fab Four (insurance is TC >= +3)\n";
     os << std::left << std::setw(14) << "play"
        << std::setw(12) << "action"
        << "true count\n";
@@ -109,15 +111,26 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
         return std::find(legal.begin(), legal.end(), a) != legal.end();
     };
     const bool canDouble    = has(Action::Double);
-    const bool canSurrender = has(Action::Surrender);
+    const bool canSurrender = has(Action::Surrender) &&
+        !(enhc_ && s.dealerUpValue >= 10);
+    const bool canSplit     = has(Action::Split);
 
     auto applies = [&](const IndexPlay& p) {
         if (p.playerTotal != s.playerTotal || p.dealerUp != s.dealerUpValue ||
-            p.soft != s.usableAce) {
+            p.soft != s.usableAce ||
+            (p.pairValue != 0 && p.pairValue != s.pairValue)) {
             return false;
         }
         if (p.action == Action::Double && !canDouble) return false;
         if (p.action == Action::Surrender && !canSurrender) return false;
+        if (p.action == Action::Split && !canSplit) return false;
+        // The shipped I18 thresholds were derived for a dealer peek (and also
+        // apply to OBO). They must not force extra ENHC wager exposure against
+        // a possible natural; the rules-aware base strategy handles the cell.
+        if (enhcLoseAll_ && s.dealerUpValue >= 10 &&
+            (p.action == Action::Double || p.action == Action::Split)) {
+            return false;
+        }
         return p.atLeast ? (tc >= p.threshold) : (tc < p.threshold);
     };
 
@@ -126,7 +139,7 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
     // fires. Loop the shared table so CLI export and decide() cannot drift.
     const auto plays = indexPlays();
     const Action order[] = {
-        Action::Surrender, Action::Double, Action::Stand, Action::Hit
+        Action::Surrender, Action::Split, Action::Double, Action::Stand, Action::Hit
     };
     for (Action want : order) {
         for (const auto& p : plays) {

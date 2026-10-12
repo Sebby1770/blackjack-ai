@@ -18,6 +18,7 @@ struct IndexPlay {
     double threshold;
     bool atLeast;   // true => apply when tc >= threshold; false => when tc < threshold
     const char* name;
+    int pairValue = 0; // non-zero for pair-specific indices such as 10,10
 };
 
 // A Hi-Lo card counter: it plays basic strategy, deviates on the Illustrious 18
@@ -30,7 +31,14 @@ struct IndexPlay {
 // count-blind `evaluate`. Its plain `act` falls back to basic strategy.
 class CountingAgent : public Agent {
 public:
-    // Bet size in units as a function of the Hi-Lo true count (a 1x..8x spread).
+    CountingAgent() = default;
+    explicit CountingAgent(const Rules& rules)
+        : basic_(rules),
+          enhc_(rules.holeCardRule == HoleCardRule::EuropeanNoHoleCard),
+          enhcLoseAll_(enhc_ && rules.dealerBlackjackRule ==
+                                    DealerBlackjackRule::LoseAllBets) {}
+
+    // Bet size in units as a function of the Hi-Lo true count (a 1x..12x spread).
     double betUnits(double trueCount) const;
 
     // Basic strategy plus count-dependent index plays. Always returns a member
@@ -45,7 +53,7 @@ public:
     // The hand is still dealt so the running count keeps moving.
     bool sitOut(double trueCount) const { return trueCount <= -1.0; }
 
-    // I18 (no pair splits — the C++ engine has no split) + Fab Four.
+    // Complete I18 (including 10,10 split indices) + Fab Four.
     static std::vector<IndexPlay> indexPlays();
     static std::string exportIndexPlays(bool json);
 
@@ -58,6 +66,8 @@ public:
 
 private:
     BasicStrategyAgent basic_;
+    bool enhc_ = false;
+    bool enhcLoseAll_ = false;
 };
 
 } // namespace blackjack

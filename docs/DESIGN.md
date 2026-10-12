@@ -8,7 +8,8 @@ decisions were made. It complements the inline comments in the headers.
 1. A correct, well-factored Blackjack engine in idiomatic C++17.
 2. Five reinforcement-learning agents that learn good play from self-play alone
    (Q-Learning, Double Q-Learning, SARSA, Expected SARSA, Monte Carlo), with
-   late surrender on the opening two-card decision.
+   late surrender, insurance, multi-hand split play, and both US-peek and
+   European no-hole-card dealing represented by one shared environment.
 3. A hand-coded basic-strategy benchmark to measure them against.
 4. Reproducible, scriptable evaluation with CSV/SQL persistence (`--seed`),
    machine-readable `--json` summaries, and HTML strategy-chart export.
@@ -115,24 +116,53 @@ simplicity).
 
 | Element | Choice |
 | ------- | ------ |
-| State   | `(playerTotal, dealerUpValue, usableAce, canDouble)` |
-| Actions | `Stand`, `Hit`, `Double` |
-| Reward  | `+1` win, `−1` loss, `0` push, `+1.5` natural, doubled after `Double` |
+| State   | `(playerTotal, dealerUpValue, usableAce, canDouble, pairValue, fromSplit, pendingHands, splitOriginValue)` |
+| Actions | `Stand`, `Hit`, `Double`, `Surrender`, `Split` |
+| Reward  | Incremental betting-unit cash flow; sum every transition reward for the round |
 | Discount| `γ = 1` (episodic, undiscounted — hands are short) |
 
 `canDouble` is part of the state (not just an action mask) so the agents can
 learn a *different* value for a hand on the opening decision versus the same
 total reached after hitting — doubling is only legal on the first two cards.
 
-The state space is tiny (≈ `21 × 10 × 2 × 2 × 3` entries), so a hash-indexed
-table converges fast and needs no function approximation.
+The state space is still small and sparse enough for a hash-indexed table. Split
+context is bounded by the configured hand limit, so no function approximation is
+needed for the shipped rules.
 
 ### Reward & return
 
-Only the terminal transition carries a non-zero reward. With `γ = 1` this means
-every `(state, action)` in a hand shares the same return `G` — the final
-payoff. That keeps the Monte Carlo update a plain running average and makes the
-Q-Learning bootstrap collapse to the terminal reward at the leaf.
+Rewards are cash flows rather than a single terminal label. A bust pays the
+current wager immediately, doubling changes the wager and settles that box, and
+the final dealer comparison settles every remaining live box. `Split` itself has
+zero immediate reward but creates another wager. Monte Carlo stores each
+transition reward and updates first visits with a return-to-go, preserving the
+credit assignment across split hands and partial settlements.
+
+### Dealer hole-card timing and wager liability
+
+`Rules::holeCardRule` selects one of two real table procedures:
+
+- `UsPeek` (the backward-compatible default) deals a face-down dealer card on
+  the opening deal. A ten or ace is checked for blackjack before player action,
+  and that card joins the Hi-Lo count only when revealed.
+- `EuropeanNoHoleCard` deals only three opening cards. Player hits, doubles,
+  and split-box draws therefore consume cards before the dealer receives a
+  second card. Insurance remains unresolved until that card is dealt.
+
+If the delayed card completes dealer blackjack,
+`DealerBlackjackRule::LoseAllBets` collects every split/double wager.
+`OriginalBetsOnly` (OBO) instead collects one original unit and returns added
+money. Each internal `PlayerHand` tracks its share of the original wager, so
+resplits and doubles settle correctly without changing the learner's compact
+state or the stable five-action policy format. Optional money on a busted box is
+held provisionally until any delayed natural is resolved, then either returned
+under OBO or charged once.
+
+The rules-aware basic agent suppresses the affected wager-increasing ENHC plays
+against an unresolved ten/ace (with 11-vs-10 and A,A-vs-10 exceptions). OBO keeps
+the US-peek action strategy because extra wagers are protected. The infinite-
+deck EV helper also conditions US decisions on a successful peek and prices
+traditional ENHC versus OBO double liability separately.
 
 ## Card counting
 
@@ -144,17 +174,19 @@ remaining). The agent then does two things:
 - **Bet spread.** It bets the table minimum until the true count clears the
   break-even point (~+1, since each +1 TC is worth roughly +0.5 %), then ramps
   1×→12×. This is where essentially all of a counter's edge comes from.
-- **Index deviations.** A handful of the "Illustrious 18" plays expressible in
-  this action set (no insurance/splits), e.g. stand on 16 vs 10 once the count
-  is neutral-or-better.
+- **Index deviations.** The full "Illustrious 18" rows expressible by the
+  engine, including 10,10 split deviations versus 5/6, plus the Fab Four
+  surrender rows. Insurance is handled separately at TC ≥ +3.
 
 Because counting needs information beyond a single hand (the shoe's count), it is
 driven by `evaluateCounting`, which reads the true count *before* each deal to
 size the bet, rather than the count-blind `evaluate`.
 
-One simplification: the running count includes the dealer's hole card, which a
-real player can't see until it's flipped. It slightly idealises the count but
-keeps the environment to a single source of truth.
+In a US game the dealer's hole card is deliberately hidden from the running
+count until reveal. In ENHC no second card exists yet; it is dealt and counted
+only after player action. The count is an evaluator-side feature rather than
+part of the compact tabular state, so learned agents remain reproducible while
+the counting agent can still size bets and apply indices.
 
 ## Strategy charts
 
@@ -166,15 +198,17 @@ rediscover basic strategy.
 
 ## Deliberate simplifications
 
-- **No splitting / insurance (v1.2 still).** These multiply the state and action
-  space (multiple simultaneous hands, side bets) for little additional learning
-  interest relative to shipping solid TD agents + export/CLI. The result is a
-  small, honest extra house edge versus a full ruleset — documented, not hidden.
-  Splitting / insurance remain on the roadmap; v1.2 prioritised SARSA, Expected
-  SARSA, HTML charts, and JSON CLI instead of a half-broken ruleset expansion.
+- **Compact split context.** The state records pair value, split origin, and the
+  number of pending boxes, but not the complete shoe composition or every other
+  hand's cards. This keeps the table tractable; the environment still performs
+  exact per-hand settlement and exposes the full rules through `Rules`.
+- **Late surrender is original-hand only.** Split boxes can hit, double (when
+  DAS is enabled), or stand, but cannot surrender. ENHC does not offer late
+  surrender against a ten/ace because dealer blackjack is still unresolved.
 - **Configurable rules, sensible defaults.** Deck count, S17/H17, blackjack
-  payout, doubling, and shoe penetration live in `Rules`; the defaults model a
-  common 6-deck, S17, 3:2 game with 80 % penetration.
+  payout, actions, dealer-card timing/liability, and shoe penetration live in
+  `Rules`; the defaults remain a common 6-deck, S17, 3:2 US-peek game with 80 %
+  penetration.
 - **Even-money payouts** except naturals (3:2). Keeps the RL reward signal
   clean while still rewarding blackjacks correctly.
 - **Tabular, not neural.** The state space is small enough that a table is both

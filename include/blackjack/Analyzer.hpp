@@ -5,8 +5,9 @@
 namespace blackjack {
 
 // Infinite-deck action values for a compact blackjack state. Tens are 4/13,
-// each other rank 1/13. Dealer plays S17 or H17 per Rules. These are
-// teaching numbers, not a shoe-composition engine.
+// each other rank 1/13. Dealer play, US-peek conditioning, ENHC exposure, and
+// OBO double protection follow Rules. These are teaching numbers, not a
+// finite-shoe composition engine.
 struct ActionEV {
     double stand     = 0.0;
     double hit       = 0.0;   // draw one card, then stand
