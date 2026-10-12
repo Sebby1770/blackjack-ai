@@ -20,6 +20,24 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   runs under S17, H17/no-DAS, ENHC and ENHC-OBO, CSV + SQLite persistence
   checks, install and package smoke tests, an ASan/UBSan job and a Makefile job.
 - `CONTRIBUTING.md` with the pre-merge build, sanitizer and web checks.
+- Redesigned GitHub Pages lab (Codex): flat one-unit practice by default with
+  opt-in counting practice, explicit split hands with double after split,
+  insurance as a separate decision, rules-aware hints and S17/H17 strategy,
+  EV, Hi-Lo drill and index labs, keyboard-accessible tabs, responsible-use
+  notice and FAQ.
+- `docs/engine.js` pair strategy (`basicPairAction`), H17 adjustments,
+  `strategyAction`, `settlePlayerHands`, and the 10,10 vs 5/6 split indices;
+  the EV lab's hit now continues optimally and double draws exactly one card.
+- Pages that Codex's layout linked but never created: `responsible-play.html`,
+  `privacy.html`, `404.html`, `favicon.svg`, `manifest.webmanifest`. The play
+  sandbox states its table rules, and the strategy explorer gains a no-DAS
+  toggle.
+- `tests/web_engine.test.js` covers H17 cells, pair strategy with and without
+  DAS, split indices, settlement and EV; with `BLACKJACK_BIN` set (CI sets it)
+  it compares all 340 chart cells under S17/H17 × DAS/no-DAS and the index
+  table with the C++ binary. `tests/web_app.test.js` drives the page
+  controller through a fake DOM for 600 hint-following rounds, split aces and
+  counting bets.
 
 ### Changed
 - `-Wpedantic` joins `-Wall -Wextra` in both build systems; the 1.9 sources are
@@ -28,6 +46,9 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   `"\\.d$"` reaching cpack as `".d$"`, and the ignore list now names the real
   generated files (`stats.csv`, `*.policy`, root binaries) instead of
   `run_stats.csv` and `policies/`.
+- The browser splits 8,8 against an ace under H17, as `BasicStrategyAgent`
+  does; Codex's draft surrendered it, the one cell where the two engines
+  disagreed.
 - The README describes the counter's positive edge as a simulated result under
   the modelled rules, and drops the camera card-recognition roadmap item that
   would have advised play at a physical table.

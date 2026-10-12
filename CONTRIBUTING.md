@@ -45,7 +45,9 @@ For web-engine changes, run:
 ```sh
 node --check docs/engine.js
 node --check docs/app.js
-node --test tests/web_engine.test.js
+node --test tests/web_engine.test.js tests/web_app.test.js
+# compare the browser charts and index table with a built C++ binary:
+BLACKJACK_BIN=build/blackjack node --test tests/web_engine.test.js
 ```
 
 ## Pull requests

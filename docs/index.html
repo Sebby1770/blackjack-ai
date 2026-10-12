@@ -1,122 +1,361 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Blackjack with AI — table, strategy, and EV</title>
-  <meta name="description" content="Play a 6-deck S17 table in the browser: Hi-Lo count, Illustrious 18 index hints, insurance, late surrender, DAS, and infinite-deck expected values." />
-  <link rel="stylesheet" href="styles.css" />
-</head>
-<body>
-  <div class="wrap">
-    <header>
-      <div>
-        <p class="eyebrow" style="color:#d4b46a;letter-spacing:.16em;text-transform:uppercase;font-size:.75rem;margin:0 0 6px;">blackjack-ai 1.9</p>
-        <h1>The table</h1>
-        <p>6-deck shoe, dealer stands on 17 (H17 toggle), blackjack pays 3:2, late surrender on, DAS except aces. This browser table uses the C++ engine's default US-peek rules; the CLI also supports ENHC and OBO.</p>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Blackjack AI Lab — reinforcement learning with the odds visible</title>
+    <meta
+      name="description"
+      content="Explore blackjack as a transparent reinforcement-learning and probability lab: inspect strategies, compare rules, calculate expected value, and practise with simulated units only."
+    />
+    <meta name="theme-color" content="#07110e" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://sebby1770.github.io/blackjack-ai/" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Blackjack AI Lab" />
+    <meta property="og:title" content="Blackjack AI Lab — the odds left visible" />
+    <meta
+      property="og:description"
+      content="A transparent, educational lab for reinforcement learning, probability, strategy, and uncertainty. No real-money wagering."
+    />
+    <meta property="og:url" content="https://sebby1770.github.io/blackjack-ai/" />
+    <meta
+      property="og:image"
+      content="https://sebby1770.github.io/blackjack-ai/assets/og-blackjack-ai-lab.png"
+    />
+    <meta property="og:image:alt" content="Blackjack AI Lab social preview with strategy cells and a learning curve" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Blackjack AI Lab — the odds left visible" />
+    <meta
+      name="twitter:description"
+      content="A transparent educational lab for reinforcement learning, probability, and strategy."
+    />
+    <meta
+      name="twitter:image"
+      content="https://sebby1770.github.io/blackjack-ai/assets/og-blackjack-ai-lab.png"
+    />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "https://sebby1770.github.io/blackjack-ai/#app",
+            "name": "Blackjack AI Lab",
+            "url": "https://sebby1770.github.io/blackjack-ai/",
+            "applicationCategory": "EducationalApplication",
+            "operatingSystem": "Any modern web browser",
+            "isAccessibleForFree": true,
+            "description": "An educational reinforcement-learning and probability laboratory using a simulated blackjack environment.",
+            "author": {
+              "@type": "Person",
+              "name": "Sebastian Forbes",
+              "url": "https://github.com/Sebby1770"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "AUD"
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="engine.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="shell nav-shell">
+        <a class="brand" href="#top" aria-label="Blackjack AI Lab home">
+          <span class="brand-mark" aria-hidden="true">♠</span>
+          <span>Blackjack AI Lab</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="#benchmark">Benchmark</a>
+          <a href="#labs">Labs</a>
+          <a href="#methodology">Methodology</a>
+          <a href="#roadmap">Roadmap</a>
+          <a href="#faq">FAQ</a>
+        </nav>
       </div>
-      <nav class="tabs" aria-label="Labs">
-        <button type="button" class="active" data-tab="play">Play</button>
-        <button type="button" data-tab="chart">Strategy</button>
-        <button type="button" data-tab="ev">EV lab</button>
-        <button type="button" data-tab="drill">Count drill</button>
-        <button type="button" data-tab="indices">Indices</button>
-      </nav>
     </header>
 
-    <section id="play" class="panel active">
-      <div class="table">
-        <div class="hand-label">Dealer</div>
-        <div id="dealerCards" class="cards"></div>
-        <div class="hand-label" style="margin-top:22px">You</div>
-        <div id="playerCards" class="cards"></div>
-      </div>
-      <div class="hud">
-        <div><span>Bankroll</span><strong id="bank">0</strong></div>
-        <div><span>Bet / true</span><strong id="count">1 × · TC 0.0</strong></div>
-        <div><span>Hint</span><strong id="hint">—</strong></div>
-        <div><span>Session</span><strong id="session">0 hands</strong></div>
-      </div>
-      <div class="pen-wrap" title="Shoe penetration">
-        <div class="pen-fill" id="penFill"></div>
-      </div>
-      <div class="controls">
-        <button class="act" id="dealBtn" type="button">Deal (N)</button>
-        <button class="act" id="hitBtn" type="button" disabled>Hit (H)</button>
-        <button class="act" id="standBtn" type="button" disabled>Stand (S)</button>
-        <button class="act" id="doubleBtn" type="button" disabled>Double (D)</button>
-        <button class="act" id="splitBtn" type="button" disabled>Split (P)</button>
-        <button class="act" id="surrBtn" type="button" disabled>Surrender (R)</button>
-        <button class="act" id="insBtn" type="button" disabled>Insurance (I)</button>
-        <button class="ghost" id="resetBtn" type="button">Reset shoe</button>
-      </div>
-      <label class="rule-opt"><input id="playH17" type="checkbox" /> Dealer hits soft 17 (H17)</label>
-      <p id="result" class="log">Deal to begin</p>
-      <p class="log" id="log"></p>
-      <ul id="history" class="history" aria-label="Hand history"></ul>
-    </section>
-
-    <section id="chart" class="panel">
-      <div class="box">
-        <h2>Basic strategy (hard totals)</h2>
-        <div id="hardChart"></div>
-        <h2>Soft totals</h2>
-        <div id="softChart"></div>
-      </div>
-    </section>
-
-    <section id="ev" class="panel">
-      <div class="box">
-        <h2>Infinite-deck action values</h2>
-        <p>Same model as <code>blackjack ev</code> in the C++ CLI. Teaching numbers, not a shoe sim.</p>
-        <form class="ev-form" id="evForm">
-          <label>Player total <input id="evPlayer" type="number" min="4" max="21" value="16" /></label>
-          <label>Dealer up <input id="evDealer" type="number" min="2" max="11" value="10" /></label>
-          <label><input id="evSoft" type="checkbox" /> Soft</label>
-          <label><input id="evH17" type="checkbox" /> H17</label>
-          <button class="act" type="submit">Compute</button>
-        </form>
-        <pre class="log" id="evOut"></pre>
-      </div>
-    </section>
-
-    <section id="drill" class="panel">
-      <div class="box">
-        <h2>Hi-Lo drill</h2>
-        <p>Cards flash by. Keep the running count. Reveal when you want to check.</p>
-        <div class="cards" id="drillCard"></div>
-        <div class="controls">
-          <button class="act" id="drillNext" type="button">Next card</button>
-          <button class="ghost" id="drillReveal" type="button">Reveal count</button>
-          <button class="ghost" id="drillReset" type="button">Reset</button>
+    <main id="main-content">
+      <section class="hero shell" id="top" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span aria-hidden="true"></span> Open, reproducible learning lab</p>
+          <h1 id="hero-title">Blackjack AI,<br />with the odds left visible.</h1>
+          <p class="hero-lede">
+            Explore how reinforcement-learning agents improve, where textbook strategy still wins,
+            and why uncertainty matters. Every balance, bet, and result is simulated—never real money.
+          </p>
+          <div class="hero-actions">
+            <a class="button primary" href="#labs">Open the learning labs</a>
+            <a class="button secondary" href="#benchmark">See how the benchmark works</a>
+          </div>
+          <ul class="trust-list" aria-label="Project qualities">
+            <li>Dependency-free browser lab</li>
+            <li>Seeded C++ engine</li>
+            <li>MIT licensed</li>
+          </ul>
         </div>
-        <p class="log" id="drillLog">Press next card.</p>
-      </div>
-    </section>
-
-    <section id="indices" class="panel">
-      <div class="box">
-        <h2>Illustrious 18 + Fab Four</h2>
-        <p>Same table as <code>blackjack indices</code>. The C++ engine also includes pair-split indices for 10,10 vs 5/6; this browser drill focuses on the hand-total rows. Insurance is take at TC ≥ +3.</p>
-        <div id="indexTable"></div>
-        <h2>Index drill</h2>
-        <p>A random index spot. Pick the counting play — basic vs the deviation.</p>
-        <p id="indexPrompt" class="log">Deal a quiz.</p>
-        <div class="controls" id="indexChoices"></div>
-        <div class="controls">
-          <button class="act" id="indexNext" type="button">Next play</button>
+        <div class="hero-visual" aria-label="Stylised learning dashboard preview">
+          <div class="visual-header"><span>POLICY / MC</span><span>SEED 2024</span></div>
+          <div class="strategy-preview" aria-hidden="true">
+            <span class="cell stand">S</span><span class="cell stand">S</span><span class="cell hit">H</span><span class="cell hit">H</span>
+            <span class="cell double">D</span><span class="cell double">D</span><span class="cell hit">H</span><span class="cell stand">S</span>
+            <span class="cell stand">S</span><span class="cell stand">S</span><span class="cell hit">H</span><span class="cell hit">H</span>
+          </div>
+          <div class="curve-preview" aria-hidden="true">
+            <div class="curve-grid"></div>
+            <div class="curve-line one"></div>
+            <div class="curve-line two"></div>
+          </div>
+          <p><strong>Evidence over anecdotes.</strong> Compare policies, assumptions, and uncertainty.</p>
         </div>
-        <p class="log" id="indexDrillLog"></p>
-      </div>
-    </section>
+      </section>
 
-    <footer>
-      C++ engine, tests, and CLI live in the
-      <a href="https://github.com/Sebby1770/blackjack-ai">blackjack-ai</a> repo.
-      This GitHub Pages build is the felt table.
+      <aside class="responsible-note shell" aria-label="Responsible use notice">
+        <div class="notice-icon" aria-hidden="true">i</div>
+        <div>
+          <strong>Education, not an earnings promise.</strong>
+          <p>
+            This site uses simulated units and fixed model assumptions. It does not accept wagers,
+            predict live outcomes, or guarantee profit. Gambling involves financial risk.
+          </p>
+        </div>
+        <a href="responsible-play.html">Read the responsible-use guide</a>
+      </aside>
+
+      <section class="section shell" id="benchmark" aria-labelledby="benchmark-title">
+        <div class="section-heading split-heading">
+          <div>
+            <p class="eyebrow">Research benchmark</p>
+            <h2 id="benchmark-title">A result you can interrogate</h2>
+          </div>
+          <p>
+            The companion C++ engine trains multiple agents from self-play and evaluates them under
+            shared seeded conditions. The purpose is comparison and learning—not a lucky balance.
+          </p>
+        </div>
+        <div class="feature-grid three">
+          <article class="feature-card">
+            <span class="card-index">01</span>
+            <h3>Like-for-like evaluation</h3>
+            <p>Agents face the same rules and seeded evaluation sequence so policy differences stay visible.</p>
+          </article>
+          <article class="feature-card">
+            <span class="card-index">02</span>
+            <h3>Interpretable policies</h3>
+            <p>Inspect hard, soft, pair, and count-aware decisions instead of trusting one summary number.</p>
+          </article>
+          <article class="feature-card">
+            <span class="card-index">03</span>
+            <h3>Risk-aware framing</h3>
+            <p>Expected value is a long-run model estimate. Short sessions can vary dramatically in either direction.</p>
+          </article>
+        </div>
+        <div class="pipeline" aria-label="Benchmark workflow">
+          <span>Self-play training</span><i aria-hidden="true">→</i>
+          <span>Held-out simulation</span><i aria-hidden="true">→</i>
+          <span>Policy inspection</span><i aria-hidden="true">→</i>
+          <span>Reproducible export</span>
+        </div>
+      </section>
+
+      <section class="section shell" id="labs" aria-labelledby="labs-title">
+        <div class="section-heading">
+          <p class="eyebrow">Interactive learning</p>
+          <h2 id="labs-title">Five ways to examine the model</h2>
+          <p>Start with flat one-unit practice. Counting mode is optional and remains entirely simulated.</p>
+        </div>
+
+        <div class="lab-frame">
+          <div class="lab-tabs" role="tablist" aria-label="Learning labs">
+            <button id="tab-play" role="tab" aria-selected="true" aria-controls="play" data-tab="play" type="button">Play sandbox</button>
+            <button id="tab-chart" role="tab" aria-selected="false" aria-controls="chart" data-tab="chart" type="button" tabindex="-1">Strategy</button>
+            <button id="tab-ev" role="tab" aria-selected="false" aria-controls="ev" data-tab="ev" type="button" tabindex="-1">EV lab</button>
+            <button id="tab-drill" role="tab" aria-selected="false" aria-controls="drill" data-tab="drill" type="button" tabindex="-1">Count drill</button>
+            <button id="tab-indices" role="tab" aria-selected="false" aria-controls="indices" data-tab="indices" type="button" tabindex="-1">Indices</button>
+          </div>
+
+          <section id="play" class="lab-panel" role="tabpanel" aria-labelledby="tab-play">
+            <div class="lab-toolbar">
+              <label for="practiceMode">
+                Practice mode
+                <select id="practiceMode">
+                  <option value="flat" selected>Flat 1-unit practice</option>
+                  <option value="counting">Counting practice · variable simulated units</option>
+                </select>
+              </label>
+              <label class="check-control"><input id="playH17" type="checkbox" /> Dealer hits soft 17 (H17)</label>
+              <button class="button ghost small" id="resetBtn" type="button">Reset shoe</button>
+            </div>
+
+            <p class="mode-explainer" id="modeExplainer">
+              Flat mode keeps every opening wager at one simulated unit and shows rules-aware basic-strategy hints.
+            </p>
+            <p class="mode-explainer" id="tableRules">
+              Table: 6-deck shoe, dealer stands on soft 17 (H17 toggle), blackjack pays 3:2, US hole-card peek,
+              late surrender, double on any two cards and after a split, one split per round (split aces take one
+              card each). The C++ engine uses the same defaults but allows up to four split hands, and its CLI also
+              models no-DAS and European no-hole-card (ENHC, OBO) games.
+            </p>
+
+            <div class="table-surface">
+              <div class="hand-label">Dealer</div>
+              <div id="dealerCards" class="cards" role="list" aria-label="Dealer cards"></div>
+              <div class="hand-label player-label">Player</div>
+              <div id="playerHands" class="player-hands" aria-live="polite"></div>
+            </div>
+
+            <div class="hud" aria-label="Simulation status">
+              <div><span>Simulated balance</span><strong id="bank">0.0 units</strong></div>
+              <div><span>Opening wager</span><strong id="wager">1.0 unit · flat</strong></div>
+              <div><span>Rules-aware hint</span><strong id="hint">Deal to begin</strong></div>
+              <div><span>Practice session</span><strong id="session">0 rounds</strong></div>
+            </div>
+
+            <div class="shoe-meter">
+              <label for="shoeProgress">Shoe penetration</label>
+              <progress id="shoeProgress" max="100" value="0">0%</progress>
+              <span id="shoeText">0%</span>
+            </div>
+
+            <div class="controls" aria-label="Player actions">
+              <button class="button primary" id="dealBtn" type="button">Deal <kbd>N</kbd></button>
+              <button class="button action" id="hitBtn" type="button" disabled>Hit <kbd>H</kbd></button>
+              <button class="button action" id="standBtn" type="button" disabled>Stand <kbd>S</kbd></button>
+              <button class="button action" id="doubleBtn" type="button" disabled>Double <kbd>D</kbd></button>
+              <button class="button action" id="splitBtn" type="button" disabled>Split <kbd>P</kbd></button>
+              <button class="button action" id="surrBtn" type="button" disabled>Surrender <kbd>R</kbd></button>
+            </div>
+
+            <div class="insurance-box" id="insuranceControls" hidden>
+              <div><strong>Insurance decision</strong><span>Dealer shows an Ace. Insurance is a separate half-unit side wager.</span></div>
+              <div class="controls compact">
+                <button class="button action" id="takeInsuranceBtn" type="button">Take insurance <kbd>I</kbd></button>
+                <button class="button secondary" id="declineInsuranceBtn" type="button">Decline <kbd>X</kbd></button>
+              </div>
+            </div>
+
+            <p id="result" class="result-line" role="status" aria-live="polite">Deal a simulated round to begin.</p>
+            <p class="event-log" id="log" aria-live="polite"></p>
+            <ol id="history" class="history" aria-label="Recent simulated round history"></ol>
+            <p class="lab-footnote">No money is deposited, wagered, or paid out. Keyboard shortcuts are disabled while a form control is focused.</p>
+          </section>
+
+          <section id="chart" class="lab-panel" role="tabpanel" aria-labelledby="tab-chart" hidden>
+            <div class="lab-intro">
+              <div><h3>Rules-aware strategy explorer</h3><p>US-peek basic strategy for S17 or H17, with or without double after split. Every cell matches the C++ engine's <code>blackjack export-chart basic</code> for the same rules.</p></div>
+              <div>
+                <label class="check-control"><input id="strategyH17" type="checkbox" /> Use H17 adjustments</label>
+                <label class="check-control"><input id="strategyNoDas" type="checkbox" /> No double after split</label>
+              </div>
+            </div>
+            <div class="legend" aria-label="Strategy legend">
+              <span><i class="swatch stand"></i>Stand</span><span><i class="swatch hit"></i>Hit</span>
+              <span><i class="swatch double"></i>Double</span><span><i class="swatch split"></i>Split</span>
+              <span><i class="swatch surrender"></i>Surrender</span>
+            </div>
+            <div class="strategy-grids">
+              <div id="hardChart" class="table-scroll" tabindex="0" aria-label="Scrollable hard totals table"></div>
+              <div id="softChart" class="table-scroll" tabindex="0" aria-label="Scrollable soft totals table"></div>
+              <div id="pairChart" class="table-scroll" tabindex="0" aria-label="Scrollable pair strategy table"></div>
+            </div>
+          </section>
+
+          <section id="ev" class="lab-panel" role="tabpanel" aria-labelledby="tab-ev" hidden>
+            <div class="lab-intro"><div><h3>Infinite-deck expected-value lab</h3><p>Hit includes optimal later hit/stand choices. Double draws exactly one card and then stands at twice the exposure.</p></div></div>
+            <form class="ev-form" id="evForm">
+              <label>Player total<input id="evPlayer" type="number" min="4" max="21" value="16" required /></label>
+              <label>Dealer up-card<input id="evDealer" type="number" min="2" max="11" value="10" required /></label>
+              <label class="check-control"><input id="evSoft" type="checkbox" /> Soft total</label>
+              <label class="check-control"><input id="evH17" type="checkbox" /> H17</label>
+              <button class="button primary" type="submit">Calculate EV</button>
+            </form>
+            <div id="evOut" class="ev-output" role="status" aria-live="polite"></div>
+            <p class="lab-footnote">These are model values for an infinite-deck approximation, not predictions for a particular shoe or session.</p>
+          </section>
+
+          <section id="drill" class="lab-panel" role="tabpanel" aria-labelledby="tab-drill" hidden>
+            <div class="lab-intro"><div><h3>Hi-Lo arithmetic drill</h3><p>Use this as a finite mental-maths exercise. The activity does not observe or advise on a live game.</p></div></div>
+            <div class="drill-card" id="drillCard" aria-live="polite"></div>
+            <div class="controls">
+              <button class="button primary" id="drillNext" type="button">Next card</button>
+              <button class="button secondary" id="drillReveal" type="button">Reveal running count</button>
+              <button class="button ghost" id="drillReset" type="button">Reset drill</button>
+            </div>
+            <p class="result-line" id="drillLog" role="status" aria-live="polite">Press next card when you are ready.</p>
+          </section>
+
+          <section id="indices" class="lab-panel" role="tabpanel" aria-labelledby="tab-indices" hidden>
+            <div class="lab-intro"><div><h3>Count-deviation reference</h3><p>A transparent view of the rules encoded by the simulated counting agent, including the two ten-pair split deviations supported by this browser lab.</p></div></div>
+            <div id="indexTable" class="table-scroll" tabindex="0" aria-label="Scrollable index-play reference table"></div>
+            <div class="quiz-box">
+              <p class="eyebrow">Knowledge check</p>
+              <p id="indexPrompt" class="quiz-prompt">Load a question.</p>
+              <div class="controls compact" id="indexChoices"></div>
+              <button class="button secondary" id="indexNext" type="button">Next question</button>
+              <p class="result-line" id="indexDrillLog" role="status" aria-live="polite"></p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section class="section shell" id="methodology" aria-labelledby="methodology-title">
+        <div class="section-heading split-heading">
+          <div><p class="eyebrow">Methodology</p><h2 id="methodology-title">Trust comes from disclosed assumptions</h2></div>
+          <p>The browser is a teaching surface. The C++ engine remains the source for training and large-scale evaluation.</p>
+        </div>
+        <div class="feature-grid three">
+          <article class="feature-card"><h3>No hidden-card leak</h3><p>The running count changes only when a card is visible. The dealer hole card is counted when revealed.</p></article>
+          <article class="feature-card"><h3>Rules travel together</h3><p>S17/H17 affects dealer play, hints, pair decisions, strategy charts, and expected-value calculations. The browser charts and index table are tested against the C++ engine.</p></article>
+          <article class="feature-card"><h3>Model before marketing</h3><p>Positive simulated expectation is never presented as a guaranteed real-world outcome or product benefit.</p></article>
+        </div>
+        <a class="text-link" href="https://github.com/Sebby1770/blackjack-ai">Inspect the source, tests, and design notes <span aria-hidden="true">↗</span></a>
+      </section>
+
+      <section class="section shell" id="roadmap" aria-labelledby="roadmap-title">
+        <div class="section-heading"><p class="eyebrow">Ethical product roadmap</p><h2 id="roadmap-title">Open foundations, paid educational value</h2><p>The open-source engine stays inspectable. Any future paid layer should fund compute, curriculum, and support—not wagering or operator referrals.</p></div>
+        <div class="tier-grid">
+          <article class="tier featured"><span class="tier-label">Free · available now</span><h3>Open lab</h3><ul><li>All five browser labs</li><li>Source and reproducible CLI</li><li>Strategy and index references</li><li>No account, cookies, or tracking</li></ul></article>
+          <article class="tier"><span class="tier-label">Pro · concept, not yet sold</span><h3>Experiment studio</h3><ul><li>Hosted agent training compute</li><li>Custom rules and saved comparisons</li><li>Downloadable experiment reports</li><li>Guided learning modules</li></ul></article>
+          <article class="tier"><span class="tier-label">Education · concept</span><h3>Classroom toolkit</h3><ul><li>Assignments and instructor notes</li><li>Reproducible datasets</li><li>Cohort progress without gambling telemetry</li><li>Institutional support</li></ul></article>
+        </div>
+      </section>
+
+      <section class="section shell" id="faq" aria-labelledby="faq-title">
+        <div class="section-heading"><p class="eyebrow">FAQ</p><h2 id="faq-title">The important questions, answered plainly</h2></div>
+        <div class="faq-list">
+          <details><summary>Does this guarantee a profit?</summary><p>No. It is an educational simulation using fixed assumptions. Expected value describes a long-run model average; any finite sequence can differ substantially.</p></details>
+          <details><summary>Does the site accept real wagers?</summary><p>No. Every balance and wager is a simulated unit with no cash value. There are no deposits, payouts, operator links, or affiliate offers.</p></details>
+          <details><summary>What changes in counting mode?</summary><p>The sandbox reveals the running and true count, applies a variable simulated-unit spread, and includes encoded index deviations. Flat one-unit practice remains the default.</p></details>
+          <details><summary>Is this legal advice about card counting?</summary><p>No. Laws and venue policies vary. This project does not advise using the lab during physical or online real-money play.</p></details>
+          <details><summary>What data does the site collect?</summary><p>None. The current static site has no account, cookies, analytics, or persistent hand history. See the privacy page for details.</p></details>
+        </div>
+      </section>
+
+      <section class="closing-cta shell" aria-labelledby="closing-title">
+        <div><p class="eyebrow">Keep it inspectable</p><h2 id="closing-title">Learn from the model. Question the model.</h2></div>
+        <a class="button primary" href="https://github.com/Sebby1770/blackjack-ai">View the open-source project</a>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell footer-grid">
+        <div><a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">♠</span><span>Blackjack AI Lab</span></a><p>Probability and reinforcement learning, with simulated units only.</p></div>
+        <nav aria-label="Footer navigation"><a href="responsible-play.html">Responsible use</a><a href="privacy.html">Privacy</a><a href="https://github.com/Sebby1770/blackjack-ai">GitHub</a></nav>
+        <p class="footer-note">If gambling is causing harm, Australian support is free at <a href="https://www.gamblinghelponline.org.au/">Gambling Help Online</a> or 1800 858 858.</p>
+      </div>
     </footer>
-  </div>
-  <script src="engine.js"></script>
-  <script src="app.js"></script>
-</body>
+  </body>
 </html>

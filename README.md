@@ -410,7 +410,8 @@ blackjack-ai/
 ├── src/                    Implementations + main.cpp (CLI)
 ├── tests/                  Dependency-free unit tests (CTest)
 ├── sql/schema.sql          SQLite schema + view
-├── docs/DESIGN.md          Architecture & MDP design notes
+├── docs/                   GitHub Pages lab (index.html, app.js, engine.js, styles.css,
+│                           responsible-play.html, privacy.html) + DESIGN.md notes
 ├── CMakeLists.txt          Primary build
 └── Makefile                Lightweight alternative build
 ```
@@ -438,6 +439,9 @@ build and install, and the browser engine's Node tests.
 ctest --test-dir build --output-on-failure
 # or
 make test
+# browser engine and page controller (no npm install needed):
+node --test tests/web_engine.test.js tests/web_app.test.js
+BLACKJACK_BIN=build/blackjack node --test tests/web_engine.test.js   # + C++ parity
 ```
 
 ---

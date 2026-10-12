@@ -1,0 +1,13 @@
+{
+  "name": "Blackjack AI Lab",
+  "short_name": "BJ AI Lab",
+  "description": "An educational lab for reinforcement learning, probability, and blackjack strategy. Simulated units only.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "browser",
+  "background_color": "#07110e",
+  "theme_color": "#07110e",
+  "icons": [
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

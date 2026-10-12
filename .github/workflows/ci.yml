@@ -63,6 +63,10 @@ jobs:
             python3 -m json.tool "$file" > /dev/null
           done
 
+      - name: Browser strategy matches the C++ engine
+        shell: bash
+        run: BLACKJACK_BIN=./build/blackjack node --test tests/web_engine.test.js
+
       - name: CLI rejects invalid input
         shell: bash
         run: |
@@ -170,4 +174,6 @@ jobs:
       - name: Syntax
         run: node --check docs/engine.js && node --check docs/app.js
       - name: Tests
-        run: node --test tests/web_engine.test.js
+        run: node --test tests/web_engine.test.js tests/web_app.test.js
+      - name: Web manifest is valid JSON
+        run: python3 -m json.tool docs/manifest.webmanifest > /dev/null

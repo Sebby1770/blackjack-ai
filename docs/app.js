@@ -1,504 +1,657 @@
 /* global BlackjackWeb */
-(function () {
-  const E = window.BlackjackWeb;
-  const $ = (id) => document.getElementById(id);
+(function (root) {
+  "use strict";
 
-  let rng = E.mulberry32(2024);
-  let shoe = E.makeShoe(6, rng);
-  let player = [];
-  let dealer = [];
-  let holeHidden = false;
-  let phase = "idle"; // idle | insurance | play | done
-  let bank = 0;
-  let bet = 1;
-  let logLines = [];
-  let pendingSplit = null;
-  let splitAces = false;
-  let session = { hands: 0, wins: 0, losses: 0, pushes: 0, mismatches: 0 };
-  let lastHint = "";
-
-  function log(msg) {
-    logLines.unshift(msg);
-    $("log").textContent = logLines.slice(0, 8).join("\n");
-  }
-
-  function paintCard(c, faceDown) {
-    const el = document.createElement("div");
-    if (faceDown) {
-      el.className = "card back";
-      el.textContent = "??";
-      return el;
-    }
-    el.className = "card" + (c.suit === "♥" || c.suit === "♦" ? " red" : "");
-    el.textContent = E.cardLabel(c);
-    return el;
-  }
-
-  function renderHands() {
-    const d = $("dealerCards");
-    const p = $("playerCards");
-    d.innerHTML = "";
-    p.innerHTML = "";
-    dealer.forEach((c, i) => d.appendChild(paintCard(c, holeHidden && i === 1)));
-    player.forEach((c) => p.appendChild(paintCard(c)));
-    const tc = E.trueCount(shoe);
-    $("count").textContent = bet + "× · RC " + shoe.running + " · TC " + tc.toFixed(1);
-    $("bank").textContent = (bank >= 0 ? "+" : "") + bank.toFixed(1);
-    $("session").textContent =
-      session.hands + " hands · " + session.wins + "/" + session.losses + "/" + session.pushes +
-      (session.mismatches ? " · " + session.mismatches + " off-book" : "");
-    const pen = E.penetration(shoe);
-    $("penFill").style.width = Math.min(100, pen * 100).toFixed(1) + "%";
-  }
-
-  function dealerUpValue() {
-    return E.cardValue(dealer[0].rank);
-  }
-
-  function hint() {
-    if (phase !== "play") {
-      $("hint").textContent = "—";
-      return;
-    }
-    const hv = E.handValue(player);
-    const canDouble = player.length === 2 && !splitAces;
-    const canSurrender = player.length === 2 && !pendingSplit;
-    const tc = E.trueCount(shoe);
-    const d = dealerUpValue();
-    const basic = E.basicAction(hv.total, d, hv.soft, canDouble, canSurrender);
-    const act = E.countAction(hv.total, d, hv.soft, tc, canDouble, canSurrender);
-    lastHint = act;
-    const tag = act !== basic ? " · index" : "";
-    const splitTag = pendingSplit ? " · hand 1 of 2" : "";
-    $("hint").textContent = act + tag + splitTag;
-  }
-
-  function setPhase(next) {
-    phase = next;
-    const playing = phase === "play";
-    $("hitBtn").disabled = !playing;
-    $("standBtn").disabled = !playing;
-    $("doubleBtn").disabled = !(playing && player.length === 2 && !splitAces);
-    $("surrBtn").disabled = !(playing && player.length === 2 && !pendingSplit);
-    $("splitBtn").disabled = !(playing && E.canSplit(player) && !pendingSplit);
-    $("insBtn").disabled = phase !== "insurance";
-    $("dealBtn").disabled = phase === "play" || phase === "insurance";
-    hint();
-  }
-
-  function revealHole() {
-    if (!holeHidden) return;
-    E.countCard(shoe, dealer[1]);
-    holeHidden = false;
-  }
-
-  function dealerPlay() {
-    revealHole();
-    const h17 = $("playH17").checked;
-    while (true) {
-      const h = E.handValue(dealer);
-      if (E.h17DealerDone(h.total, h.soft, h17)) break;
-      dealer.push(E.deal(shoe, true));
-    }
-  }
-
-  function recordSession(main) {
-    session.hands += 1;
-    if (main > 0) session.wins += 1;
-    else if (main < 0) session.losses += 1;
-    else session.pushes += 1;
-  }
-
-  function noteAction(name) {
-    if (lastHint && name !== lastHint && phase === "play") {
-      session.mismatches += 1;
-      log("Off-book: " + name + " (hint " + lastHint + ")");
-    }
-  }
-
-  function pushHistory(main) {
-    const ul = $("history");
-    const li = document.createElement("li");
-    const tag = main > 0 ? "W" : main < 0 ? "L" : "P";
-    li.className = tag;
-    const amt = (main > 0 ? "+" : "") + (Math.abs(main % 1) < 1e-9 ? String(main) : main.toFixed(1));
-    li.textContent = tag + " " + amt;
-    ul.insertBefore(li, ul.firstChild);
-    while (ul.children.length > 12) ul.removeChild(ul.lastChild);
-  }
-
-  function settle(main) {
-    bank += main;
-    recordSession(main);
-    pushHistory(main);
-    $("result").textContent = (main > 0 ? "WIN " : main < 0 ? "LOSE " : "PUSH ") + main;
-    log("Result " + main + " · bank " + bank.toFixed(1));
-    pendingSplit = null;
-    splitAces = false;
-    setPhase("done");
-    renderHands();
-  }
-
-  function vsDealer(total, handBet) {
-    const d = E.handValue(dealer).total;
-    return E.vsOutcome(total, d, handBet);
-  }
-
-  function finishPlayerHand(kind, extra) {
-    if (kind === "bust") {
-      if (pendingSplit) {
-        bank += -bet;
-        recordSession(-bet);
-        log("Hand bust " + -bet + " — playing split");
-        player = pendingSplit;
-        pendingSplit = null;
-        splitAces = false;
-        setPhase("play");
-        renderHands();
-        hint();
-        return;
-      }
-      revealHole();
-      settle(-bet);
-      return;
-    }
-    if (pendingSplit) {
-      const firstTotal = extra.total;
-      const firstBet = extra.bet;
-      const firstBust = extra.bust;
-      player = pendingSplit;
-      pendingSplit = { firstTotal, firstBet, firstBust };
-      splitAces = false;
-      setPhase("play");
-      renderHands();
-      hint();
-      log("Playing split hand 2");
-      return;
-    }
-    if (extra && extra.firstTotal != null) {
-      dealerPlay();
-      let total = 0;
-      if (!extra.firstBust) total += vsDealer(extra.firstTotal, extra.firstBet);
-      else total += -extra.firstBet;
-      if (kind === "surrender") total += extra.second;
-      else total += vsDealer(E.handValue(player).total, bet);
-      settle(total);
-      return;
-    }
-    if (kind === "surrender") {
-      revealHole();
-      settle(-0.5 * bet);
-      return;
-    }
-    dealerPlay();
-    settle(vsDealer(E.handValue(player).total, extra && extra.bet != null ? extra.bet : bet));
-  }
-
-  function startDeal() {
-    if (shoe.cards.length - shoe.i < 52) {
-      rng = E.mulberry32(Date.now() % 1e9);
-      shoe = E.makeShoe(6, rng);
-      log("New shoe.");
-    }
-    const tc = E.trueCount(shoe);
-    bet = E.betUnits(tc);
-    player = [E.deal(shoe, true), E.deal(shoe, true)];
-    dealer = [E.deal(shoe, true), E.deal(shoe, false)];
-    holeHidden = true;
-    pendingSplit = null;
-    splitAces = false;
-    const pBJ = E.isBlackjack(player);
-    const dAce = dealer[0].rank === 1;
-    renderHands();
-    if (dAce) {
-      setPhase("insurance");
-      $("result").textContent = "Insurance?";
-      log("Dealer ace. Insurance offered. Bet " + bet + "×");
-      return;
-    }
-    if (pBJ || E.handValue(dealer).total === 21) {
-      revealHole();
-      if (pBJ && E.isBlackjack(dealer)) settle(0);
-      else if (pBJ) settle(1.5 * bet);
-      else settle(-bet);
-      return;
-    }
-    setPhase("play");
-    $("result").textContent = "Your play · " + bet + "×";
-  }
-
-  function resolveInsurance(take) {
-    if (phase !== "insurance") return;
-    const pBJ = E.isBlackjack(player);
-    const dBJ = E.isBlackjack(dealer);
-    if (take && pBJ) {
-      revealHole();
-      settle(bet);
-      log("Even money.");
-      return;
-    }
-    let extra = 0;
-    if (take) extra = dBJ ? bet : -0.5 * bet;
-    if (dBJ || pBJ) {
-      revealHole();
-      let main = 0;
-      if (pBJ && dBJ) main = 0;
-      else if (pBJ) main = 1.5 * bet;
-      else main = -bet;
-      settle(main + extra);
-      return;
-    }
-    bank += extra;
-    if (extra) log("Insurance " + extra);
-    setPhase("play");
-    $("result").textContent = "Your play";
-    renderHands();
-  }
-
-  function hit() {
-    if (phase !== "play") return;
-    noteAction("hit");
-    player.push(E.deal(shoe, true));
-    const h = E.handValue(player);
-    renderHands();
-    hint();
-    if (h.total > 21) finishPlayerHand("bust");
-  }
-
-  function stand() {
-    if (phase !== "play") return;
-    noteAction("stand");
-    if (pendingSplit && !pendingSplit.firstTotal) {
-      const hv = E.handValue(player);
-      finishPlayerHand("stand", { total: hv.total, bet: bet, bust: false });
-      return;
-    }
-    if (pendingSplit && pendingSplit.firstTotal != null) {
-      finishPlayerHand("stand", pendingSplit);
-      return;
-    }
-    dealerPlay();
-    settle(vsDealer(E.handValue(player).total, bet));
-  }
-
-  function double() {
-    if (phase !== "play" || player.length !== 2 || splitAces) return;
-    noteAction("double");
-    player.push(E.deal(shoe, true));
-    const h = E.handValue(player);
-    const doubled = bet * 2;
-    renderHands();
-    if (h.total > 21) {
-      if (pendingSplit && !pendingSplit.firstTotal) {
-        bank += -doubled;
-        recordSession(-doubled);
-        log("Doubled bust");
-        const next = pendingSplit;
-        pendingSplit = { firstTotal: h.total, firstBet: doubled, firstBust: true };
-        player = next;
-        setPhase("play");
-        renderHands();
-        return;
-      }
-      revealHole();
-      settle(-doubled);
-      return;
-    }
-    if (pendingSplit && !pendingSplit.firstTotal) {
-      finishPlayerHand("stand", { total: h.total, bet: doubled, bust: false });
-      return;
-    }
-    dealerPlay();
-    settle(vsDealer(h.total, doubled));
-  }
-
-  function split() {
-    if (phase !== "play" || !E.canSplit(player) || pendingSplit) return;
-    noteAction("split");
-    const a = player[0];
-    const b = player[1];
-    splitAces = a.rank === 1 && b.rank === 1;
-    player = [a, E.deal(shoe, true)];
-    pendingSplit = [b, E.deal(shoe, true)];
-    log("Split " + (splitAces ? "aces" : E.cardLabel(a)));
-    if (splitAces) {
-      const first = E.handValue(player);
-      const stored = pendingSplit;
-      pendingSplit = { firstTotal: first.total, firstBet: bet, firstBust: false };
-      player = stored;
-      finishPlayerHand("stand", pendingSplit);
-      return;
-    }
-    setPhase("play");
-    renderHands();
-    hint();
-  }
-
-  function surrender() {
-    if (phase !== "play" || player.length !== 2 || pendingSplit) return;
-    noteAction("surrender");
-    revealHole();
-    settle(-0.5 * bet);
-  }
-
-  $("dealBtn").onclick = startDeal;
-  $("hitBtn").onclick = hit;
-  $("standBtn").onclick = stand;
-  $("doubleBtn").onclick = double;
-  $("surrBtn").onclick = surrender;
-  $("splitBtn").onclick = split;
-  $("insBtn").onclick = () => resolveInsurance(true);
-  $("resetBtn").onclick = () => {
-    rng = E.mulberry32(2024);
-    shoe = E.makeShoe(6, rng);
-    player = [];
-    dealer = [];
-    holeHidden = false;
-    bank = 0;
-    session = { hands: 0, wins: 0, losses: 0, pushes: 0, mismatches: 0 };
-    pendingSplit = null;
-    logLines = [];
-    $("log").textContent = "";
-    $("history").innerHTML = "";
-    $("result").textContent = "Shoe reset";
-    setPhase("idle");
-    renderHands();
-  };
-
-  document.addEventListener("keydown", (e) => {
-    if (e.target.matches("input, select, textarea")) return;
-    const k = e.key.toLowerCase();
-    if (k === "h") hit();
-    if (k === "s") stand();
-    if (k === "d") double();
-    if (k === "p") split();
-    if (k === "r") surrender();
-    if (k === "i") resolveInsurance(true);
-    if (k === "n" || k === " ") {
-      if (phase === "idle" || phase === "done") startDeal();
-    }
-  });
-
-  document.querySelectorAll(".tabs button").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".tabs button").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(btn.dataset.tab).classList.add("active");
+  function createController(E, doc, win) {
+    const $ = (id) => doc.getElementById(id);
+    const actionLabel = {
+      stand: "Stand",
+      hit: "Hit",
+      double: "Double",
+      split: "Split",
+      surrender: "Surrender",
     };
-  });
+    const state = {
+      rng: E.mulberry32(2024),
+      shoe: null,
+      dealer: [],
+      holeHidden: false,
+      hands: [],
+      activeHand: 0,
+      phase: "idle",
+      mode: "flat",
+      roundRules: null,
+      openingBet: 1,
+      insuranceNet: 0,
+      balance: 0,
+      splitPerformed: false,
+      logLines: [],
+      lastHint: "",
+      session: { rounds: 0, wins: 0, losses: 0, pushes: 0, mismatches: 0 },
+    };
+    state.shoe = E.makeShoe(6, state.rng);
 
-  function chartTable(soft) {
-    const lo = soft ? 13 : 5;
-    const hi = 20;
-    let html = "<table class='grid-table'><thead><tr><th></th>";
-    for (let d = 2; d <= 11; d++) html += "<th>" + (d === 11 ? "A" : d) + "</th>";
-    html += "</tr></thead><tbody>";
-    for (let t = hi; t >= lo; t--) {
-      html += "<tr><th>" + t + "</th>";
-      for (let d = 2; d <= 11; d++) {
-        const a = E.basicAction(t, d, soft, true, false);
-        const letter = a[0].toUpperCase();
-        html += "<td class='" + letter + "'>" + letter + "</td>";
+    function rulesFromControls() {
+      return { h17: $("playH17").checked, das: true, allowDouble: true, allowSurrender: true };
+    }
+
+    function currentRules() {
+      return state.roundRules || rulesFromControls();
+    }
+
+    function dealerUpValue() {
+      return state.dealer.length ? E.cardValue(state.dealer[0].rank) : 0;
+    }
+
+    function activeHand() {
+      return state.hands[state.activeHand] || null;
+    }
+
+    function formatUnits(value) {
+      const prefix = value > 0 ? "+" : "";
+      return prefix + value.toFixed(1) + " units";
+    }
+
+    function log(message) {
+      state.logLines.unshift(message);
+      $("log").textContent = state.logLines.slice(0, 5).join("\n");
+    }
+
+    function paintCard(card, faceDown) {
+      const element = doc.createElement("div");
+      element.setAttribute("role", "listitem");
+      if (faceDown) {
+        element.className = "playing-card back";
+        element.textContent = "?";
+        element.setAttribute("aria-label", "Face-down card");
+        return element;
       }
-      html += "</tr>";
+      element.className = "playing-card" + (card.suit === "♥" || card.suit === "♦" ? " red" : "");
+      element.textContent = E.cardLabel(card);
+      element.setAttribute("aria-label", E.cardLabel(card));
+      return element;
     }
-    return html + "</tbody></table>";
-  }
 
-  $("hardChart").innerHTML = chartTable(false);
-  $("softChart").innerHTML = chartTable(true);
+    function renderHands() {
+      const dealerBox = $("dealerCards");
+      dealerBox.replaceChildren();
+      state.dealer.forEach((card, index) => {
+        dealerBox.appendChild(paintCard(card, state.holeHidden && index === 1));
+      });
 
-  $("evForm").onsubmit = (e) => {
-    e.preventDefault();
-    const p = Number($("evPlayer").value);
-    const d = Number($("evDealer").value);
-    const soft = $("evSoft").checked;
-    const ev = E.infiniteDeckEV(p, d, soft, { h17: $("evH17").checked });
-    $("evOut").textContent =
-      "stand      " + ev.stand.toFixed(4) + "\n" +
-      "hit        " + ev.hit.toFixed(4) + "\n" +
-      "double     " + ev.double.toFixed(4) + "\n" +
-      "surrender  " + ev.surrender.toFixed(4);
-  };
-  $("evForm").dispatchEvent(new Event("submit"));
-
-  let drillShoe = E.makeShoe(1, E.mulberry32(9));
-  $("drillNext").onclick = () => {
-    const c = E.deal(drillShoe, true);
-    $("drillCard").innerHTML = "";
-    $("drillCard").appendChild(paintCard(c, false));
-    $("drillLog").textContent = "Keep counting…";
-  };
-  $("drillReveal").onclick = () => {
-    $("drillLog").textContent = "Running count = " + drillShoe.running;
-  };
-  $("drillReset").onclick = () => {
-    drillShoe = E.makeShoe(1, E.mulberry32(9));
-    $("drillCard").innerHTML = "";
-    $("drillLog").textContent = "Reset.";
-  };
-
-  function clsFor(action) {
-    return { stand: "S", hit: "H", double: "D", surrender: "R" }[action] || "";
-  }
-
-  function indexPlaysTable() {
-    let html = "<table class='grid-table'><thead><tr><th>Play</th><th>Action</th><th>True count</th></tr></thead><tbody>";
-    for (const p of E.INDEX_PLAYS) {
-      const when = (p.atLeast ? "≥ " : "< ") + p.threshold;
-      const kind = p.soft ? "Soft " : "Hard ";
-      html += "<tr><th>" + kind + p.name + "</th><td class='" + clsFor(p.action) + "'>" +
-        p.action + "</td><td>TC " + when + "</td></tr>";
+      const playerBox = $("playerHands");
+      playerBox.replaceChildren();
+      state.hands.forEach((hand, index) => {
+        const wrapper = doc.createElement("section");
+        wrapper.className = "player-hand" +
+          (state.phase === "play" && index === state.activeHand ? " active" : "");
+        const value = E.handValue(hand.cards);
+        const title = doc.createElement("span");
+        title.className = "player-hand-name";
+        const status = hand.outcome ? " · " + hand.outcome : "";
+        title.textContent = (state.hands.length > 1 ? "Hand " + (index + 1) : "Player") +
+          " · " + value.total + " · " + hand.bet.toFixed(1) + " units" + status;
+        const cards = doc.createElement("div");
+        cards.className = "cards";
+        cards.setAttribute("role", "list");
+        cards.setAttribute("aria-label", "Player hand " + (index + 1));
+        hand.cards.forEach((card) => cards.appendChild(paintCard(card, false)));
+        wrapper.append(title, cards);
+        playerBox.appendChild(wrapper);
+      });
     }
-    return html + "</tbody></table>";
-  }
 
-  $("indexTable").innerHTML = indexPlaysTable();
-
-  function fmtTc(tc) {
-    return tc > 0 ? "+" + tc : String(tc);
-  }
-
-  function nextIndexDrill() {
-    const plays = E.INDEX_PLAYS;
-    const p = plays[Math.floor(Math.random() * plays.length)];
-    const tc = p.atLeast ? (p.threshold === 0 ? 3 : p.threshold) : p.threshold - 1;
-    const canDouble = p.action === "double";
-    const canSurrender = p.action === "surrender";
-    const basic = E.basicAction(p.playerTotal, p.dealerUp, p.soft, canDouble, canSurrender);
-    const correct = E.countAction(p.playerTotal, p.dealerUp, p.soft, tc, canDouble, canSurrender);
-    const choices = [correct];
-    if (basic !== correct) choices.push(basic);
-    else choices.push(correct === "stand" ? "hit" : "stand");
-    if (Math.random() < 0.5) choices.reverse();
-    const kind = p.soft ? "Soft" : "Hard";
-    const dlab = p.dealerUp === 11 ? "A" : String(p.dealerUp);
-    $("indexPrompt").textContent = kind + " " + p.playerTotal + " vs " + dlab + " · TC " + fmtTc(tc);
-    $("indexDrillLog").textContent = "Pick the counting play.";
-    const box = $("indexChoices");
-    box.innerHTML = "";
-    choices.forEach((act) => {
-      const b = document.createElement("button");
-      b.className = "act";
-      b.type = "button";
-      b.textContent = act;
-      b.onclick = () => {
-        if (act === correct) {
-          $("indexDrillLog").textContent = "Correct — " + correct +
-            (correct !== basic ? " · index (basic: " + basic + ")" : "");
-        } else {
-          $("indexDrillLog").textContent = "No — " + correct +
-            (correct !== basic ? " · index (basic: " + basic + ")" : "");
-        }
+    function hintForHand() {
+      const hand = activeHand();
+      if (state.phase !== "play" || !hand) {
+        state.lastHint = "";
+        return "Deal to begin";
+      }
+      const value = E.handValue(hand.cards);
+      const canDouble = hand.cards.length === 2 && !hand.locked;
+      const canSurrender = state.hands.length === 1 && hand.cards.length === 2;
+      const pair = !state.splitPerformed ? E.pairValue(hand.cards) : null;
+      const canSplit = pair != null && !state.splitPerformed;
+      const decisionState = {
+        total: value.total,
+        dealerUp: dealerUpValue(),
+        soft: value.soft,
+        canDouble,
+        canSurrender,
+        canSplit,
+        pairValue: pair,
       };
-      box.appendChild(b);
-    });
+      const basic = E.strategyAction(decisionState, currentRules());
+      const count = E.trueCount(state.shoe);
+      const recommendation = state.mode === "counting"
+        ? E.strategyAction(decisionState, currentRules(), count)
+        : basic;
+      state.lastHint = recommendation;
+      const deviation = state.mode === "counting" && recommendation !== basic ? " · count deviation" : "";
+      const handNumber = state.hands.length > 1 ? " · hand " + (state.activeHand + 1) + " of " + state.hands.length : "";
+      return actionLabel[recommendation] + deviation + handNumber;
+    }
+
+    function renderStatus() {
+      const count = E.trueCount(state.shoe);
+      $("bank").textContent = formatUnits(state.balance);
+      $("wager").textContent = state.mode === "counting"
+        ? state.openingBet.toFixed(1) + " units · RC " + state.shoe.running + " · TC " + count.toFixed(1)
+        : state.openingBet.toFixed(1) + " unit · flat";
+      $("hint").textContent = hintForHand();
+      const summary = state.session.rounds + " rounds · " + state.session.wins + "/" +
+        state.session.losses + "/" + state.session.pushes;
+      $("session").textContent = summary +
+        (state.session.mismatches ? " · " + state.session.mismatches + " off-strategy" : "");
+      const penetration = Math.min(100, E.penetration(state.shoe) * 100);
+      $("shoeProgress").value = penetration;
+      $("shoeProgress").textContent = penetration.toFixed(0) + "%";
+      $("shoeText").textContent = penetration.toFixed(0) + "%";
+    }
+
+    function setControls() {
+      const hand = activeHand();
+      const playing = state.phase === "play" && !!hand;
+      const insurance = state.phase === "insurance";
+      const pair = playing && !state.splitPerformed ? E.pairValue(hand.cards) : null;
+      $("hitBtn").disabled = !playing;
+      $("standBtn").disabled = !playing;
+      $("doubleBtn").disabled = !(playing && hand.cards.length === 2 && !hand.locked);
+      $("splitBtn").disabled = !(playing && pair != null && !state.splitPerformed);
+      $("surrBtn").disabled = !(playing && state.hands.length === 1 && hand.cards.length === 2);
+      $("dealBtn").disabled = playing || insurance;
+      $("insuranceControls").hidden = !insurance;
+      $("takeInsuranceBtn").disabled = !insurance;
+      $("declineInsuranceBtn").disabled = !insurance;
+      $("practiceMode").disabled = playing || insurance;
+      $("playH17").disabled = playing || insurance;
+    }
+
+    function render() {
+      renderHands();
+      renderStatus();
+      setControls();
+    }
+
+    function revealHole() {
+      if (!state.holeHidden) return;
+      E.countCard(state.shoe, state.dealer[1]);
+      state.holeHidden = false;
+    }
+
+    function dealerPlay() {
+      revealHole();
+      while (true) {
+        const value = E.handValue(state.dealer);
+        if (E.h17DealerDone(value.total, value.soft, currentRules().h17)) break;
+        state.dealer.push(E.deal(state.shoe, true));
+      }
+    }
+
+    function recordHistory(net) {
+      state.session.rounds += 1;
+      if (net > 0) state.session.wins += 1;
+      else if (net < 0) state.session.losses += 1;
+      else state.session.pushes += 1;
+      const item = doc.createElement("li");
+      item.className = net > 0 ? "win" : net < 0 ? "loss" : "push";
+      item.textContent = "Round " + state.session.rounds + " · " + formatUnits(net);
+      const history = $("history");
+      history.insertBefore(item, history.firstChild);
+      while (history.children.length > 12) history.removeChild(history.lastChild);
+    }
+
+    function finishRound(net, message) {
+      state.balance += net;
+      recordHistory(net);
+      state.phase = "done";
+      state.roundRules = null;
+      state.lastHint = "";
+      $("result").textContent = message + " Net: " + formatUnits(net) + ".";
+      log("Simulated balance " + formatUnits(state.balance));
+      render();
+    }
+
+    function settleNaturalRound(mainNet) {
+      const total = mainNet + state.insuranceNet;
+      finishRound(total, mainNet > 0 ? "Player natural." : mainNet < 0 ? "Dealer natural." : "Both have blackjack.");
+    }
+
+    function resolveRound() {
+      const needsDealer = state.hands.some((hand) => !["bust", "surrender"].includes(hand.outcome));
+      if (needsDealer) dealerPlay();
+      else revealHole();
+      const dealerTotal = E.handValue(state.dealer).total;
+      const settled = E.settlePlayerHands(state.hands, dealerTotal);
+      const net = settled.total + state.insuranceNet;
+      const handSummary = settled.results.map((value, index) =>
+        "H" + (index + 1) + " " + (value > 0 ? "+" : "") + value.toFixed(1),
+      ).join(" · ");
+      finishRound(net, "Round complete. " + handSummary + ". Dealer " + dealerTotal + ".");
+    }
+
+    function advanceHand() {
+      if (state.activeHand < state.hands.length - 1) {
+        state.activeHand += 1;
+        $("result").textContent = "Continue with hand " + (state.activeHand + 1) + ".";
+        render();
+        return;
+      }
+      resolveRound();
+    }
+
+    function noteAction(action) {
+      if (state.lastHint && action !== state.lastHint) {
+        state.session.mismatches += 1;
+        log("Different from hint: " + actionLabel[action] + " (hint " + actionLabel[state.lastHint] + ")");
+      }
+    }
+
+    function startDeal() {
+      if (state.phase === "play" || state.phase === "insurance") return;
+      if (state.shoe.cards.length - state.shoe.i < 52) {
+        state.rng = E.mulberry32(Date.now() % 1000000000);
+        state.shoe = E.makeShoe(6, state.rng);
+        log("New simulated shoe.");
+      }
+      state.mode = $("practiceMode").value;
+      state.roundRules = rulesFromControls();
+      const preDealCount = E.trueCount(state.shoe);
+      state.openingBet = state.mode === "counting" ? E.betUnits(preDealCount) : 1;
+      state.insuranceNet = 0;
+      state.splitPerformed = false;
+      state.activeHand = 0;
+      state.hands = [{
+        cards: [E.deal(state.shoe, true), E.deal(state.shoe, true)],
+        bet: state.openingBet,
+        outcome: null,
+        locked: false,
+      }];
+      state.dealer = [E.deal(state.shoe, true), E.deal(state.shoe, false)];
+      state.holeHidden = true;
+      const playerBlackjack = E.isBlackjack(state.hands[0].cards);
+      const dealerBlackjack = E.isBlackjack(state.dealer);
+
+      if (state.dealer[0].rank === 1) {
+        state.phase = "insurance";
+        $("result").textContent = "Dealer shows an Ace. Take or decline the simulated insurance wager.";
+        log("Insurance offered on a " + state.openingBet.toFixed(1) + "-unit opening wager.");
+        render();
+        return;
+      }
+      if (playerBlackjack || dealerBlackjack) {
+        revealHole();
+        settleNaturalRound(playerBlackjack && dealerBlackjack ? 0 : playerBlackjack ? 1.5 * state.openingBet : -state.openingBet);
+        return;
+      }
+      state.phase = "play";
+      $("result").textContent = "Choose an action for the simulated hand.";
+      render();
+    }
+
+    function resolveInsurance(take) {
+      if (state.phase !== "insurance") return;
+      const playerBlackjack = E.isBlackjack(state.hands[0].cards);
+      const dealerBlackjack = E.isBlackjack(state.dealer);
+      state.insuranceNet = take ? (dealerBlackjack ? state.openingBet : -0.5 * state.openingBet) : 0;
+      log(take ? "Insurance selected: " + formatUnits(state.insuranceNet) : "Insurance declined.");
+      if (playerBlackjack || dealerBlackjack) {
+        revealHole();
+        settleNaturalRound(playerBlackjack && dealerBlackjack ? 0 : playerBlackjack ? 1.5 * state.openingBet : -state.openingBet);
+        return;
+      }
+      state.phase = "play";
+      $("result").textContent = take
+        ? "Insurance resolved. Continue the main hand."
+        : "Insurance declined. Continue the main hand.";
+      render();
+    }
+
+    function hit() {
+      const hand = activeHand();
+      if (state.phase !== "play" || !hand) return;
+      noteAction("hit");
+      hand.cards.push(E.deal(state.shoe, true));
+      if (E.handValue(hand.cards).total > 21) {
+        hand.outcome = "bust";
+        log("Hand " + (state.activeHand + 1) + " busts.");
+        advanceHand();
+      } else {
+        $("result").textContent = "Card drawn. Choose the next action.";
+        render();
+      }
+    }
+
+    function stand() {
+      const hand = activeHand();
+      if (state.phase !== "play" || !hand) return;
+      noteAction("stand");
+      hand.outcome = "stand";
+      advanceHand();
+    }
+
+    function doubleDown() {
+      const hand = activeHand();
+      if (state.phase !== "play" || !hand || hand.cards.length !== 2 || hand.locked) return;
+      noteAction("double");
+      hand.bet *= 2;
+      hand.cards.push(E.deal(state.shoe, true));
+      hand.outcome = E.handValue(hand.cards).total > 21 ? "bust" : "stand";
+      log("Hand " + (state.activeHand + 1) + " doubles to " + hand.bet.toFixed(1) + " simulated units.");
+      advanceHand();
+    }
+
+    function split() {
+      const hand = activeHand();
+      const value = hand ? E.pairValue(hand.cards) : null;
+      if (state.phase !== "play" || !hand || value == null || state.splitPerformed) return;
+      noteAction("split");
+      const first = hand.cards[0];
+      const second = hand.cards[1];
+      const splitAces = value === 11;
+      state.hands = [first, second].map((card) => ({
+        cards: [card, E.deal(state.shoe, true)],
+        bet: state.openingBet,
+        outcome: splitAces ? "stand" : null,
+        locked: splitAces,
+      }));
+      state.activeHand = 0;
+      state.splitPerformed = true;
+      log(splitAces ? "Split aces receive one card each and stand." : "Pair split into two explicit hands.");
+      if (splitAces) resolveRound();
+      else {
+        $("result").textContent = "Playing split hand 1 of 2.";
+        render();
+      }
+    }
+
+    function surrender() {
+      const hand = activeHand();
+      if (state.phase !== "play" || !hand || state.hands.length !== 1 || hand.cards.length !== 2) return;
+      noteAction("surrender");
+      hand.outcome = "surrender";
+      advanceHand();
+    }
+
+    function resetShoe() {
+      state.rng = E.mulberry32(2024);
+      state.shoe = E.makeShoe(6, state.rng);
+      state.dealer = [];
+      state.hands = [];
+      state.holeHidden = false;
+      state.activeHand = 0;
+      state.phase = "idle";
+      state.mode = $("practiceMode").value;
+      state.roundRules = null;
+      state.openingBet = 1;
+      state.insuranceNet = 0;
+      state.balance = 0;
+      state.splitPerformed = false;
+      state.logLines = [];
+      state.lastHint = "";
+      state.session = { rounds: 0, wins: 0, losses: 0, pushes: 0, mismatches: 0 };
+      $("history").replaceChildren();
+      $("log").textContent = "";
+      $("result").textContent = "Shoe and simulated balance reset.";
+      render();
+    }
+
+    function updateModeCopy() {
+      const counting = $("practiceMode").value === "counting";
+      $("modeExplainer").textContent = counting
+        ? "Counting practice reveals RC/TC, uses variable simulated-unit wagers, and adds encoded index deviations. It is not for live-game use."
+        : "Flat mode keeps every opening wager at one simulated unit and shows rules-aware basic-strategy hints.";
+      if (state.phase === "idle" || state.phase === "done") {
+        state.mode = $("practiceMode").value;
+        state.openingBet = 1;
+        renderStatus();
+      }
+    }
+
+    function actionClass(action) {
+      return "action-" + action;
+    }
+
+    function actionLetter(action) {
+      return { stand: "S", hit: "H", double: "D", split: "P", surrender: "R" }[action] || "?";
+    }
+
+    function strategyTable(kind, rules) {
+      const dealers = Array.from({ length: 10 }, (_, index) => index + 2);
+      let rows;
+      if (kind === "hard") rows = Array.from({ length: 16 }, (_, index) => 20 - index);
+      else if (kind === "soft") rows = Array.from({ length: 8 }, (_, index) => 20 - index);
+      else rows = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2];
+      const title = kind === "hard" ? "Hard totals" : kind === "soft" ? "Soft totals" : "Pairs";
+      let html = "<table class='grid-table'><caption>" + title + " · " + (rules.h17 ? "H17" : "S17") +
+        (rules.das === false ? " · no DAS" : "") + "</caption><thead><tr><th scope='col'>Player</th>";
+      dealers.forEach((dealer) => { html += "<th scope='col'>" + (dealer === 11 ? "A" : dealer) + "</th>"; });
+      html += "</tr></thead><tbody>";
+      rows.forEach((row) => {
+        const label = kind === "soft" ? "A," + (row - 11) : kind === "pairs" ? (row === 11 ? "A,A" : row + "," + row) : row;
+        html += "<tr><th scope='row'>" + label + "</th>";
+        dealers.forEach((dealer) => {
+          let action;
+          if (kind === "pairs") {
+            action = E.basicPairAction(row, dealer, { canSplit: true, canDouble: true, canSurrender: true, rules });
+          } else {
+            action = E.basicAction(row, dealer, kind === "soft", true, kind === "hard", rules);
+          }
+          html += "<td class='" + actionClass(action) + "' title='" + actionLabel[action] +
+            "' aria-label='" + label + " versus " + (dealer === 11 ? "Ace" : dealer) + ": " + actionLabel[action] +
+            "'>" + actionLetter(action) + "</td>";
+        });
+        html += "</tr>";
+      });
+      return html + "</tbody></table>";
+    }
+
+    function renderStrategy() {
+      const rules = { h17: $("strategyH17").checked, das: !$("strategyNoDas").checked, allowSurrender: true };
+      $("hardChart").innerHTML = strategyTable("hard", rules);
+      $("softChart").innerHTML = strategyTable("soft", rules);
+      $("pairChart").innerHTML = strategyTable("pairs", rules);
+    }
+
+    function formatEV(value) {
+      return (value > 0 ? "+" : "") + value.toFixed(4);
+    }
+
+    function renderEV(event) {
+      if (event) event.preventDefault();
+      const player = Number($("evPlayer").value);
+      const dealer = Number($("evDealer").value);
+      if (!Number.isFinite(player) || !Number.isFinite(dealer)) return;
+      const values = E.infiniteDeckEV(player, dealer, $("evSoft").checked, { h17: $("evH17").checked });
+      const entries = [
+        ["Stand", values.stand], ["Hit · optimal continuation", values.hit],
+        ["Double · one card", values.double], ["Surrender", values.surrender],
+      ];
+      const best = Math.max(...entries.map((entry) => entry[1]));
+      $("evOut").innerHTML = entries.map(([label, value]) =>
+        "<div class='ev-metric" + (Math.abs(value - best) < 1e-10 ? " best" : "") +
+        "'><span>" + label + "</span><strong>" + formatEV(value) + "</strong></div>",
+      ).join("");
+    }
+
+    let drillShoe = E.makeShoe(1, E.mulberry32(9));
+    function nextDrillCard() {
+      const card = E.deal(drillShoe, true);
+      $("drillCard").replaceChildren(paintCard(card, false));
+      $("drillLog").textContent = "Card shown. Keep the running count mentally.";
+    }
+    function resetDrill() {
+      drillShoe = E.makeShoe(1, E.mulberry32(9));
+      $("drillCard").replaceChildren();
+      $("drillLog").textContent = "Drill reset. Press next card when ready.";
+    }
+
+    function formatTrueCount(play) {
+      return (play.atLeast ? "≥ " : "< ") + (play.threshold > 0 ? "+" : "") + play.threshold;
+    }
+
+    function renderIndexTable() {
+      let html = "<table class='grid-table'><caption>Encoded count deviations</caption><thead><tr>" +
+        "<th scope='col'>Play</th><th scope='col'>Action</th><th scope='col'>True count</th></tr></thead><tbody>";
+      E.INDEX_PLAYS.forEach((play) => {
+        html += "<tr><th scope='row'>" + play.name + "</th><td class='" + actionClass(play.action) + "'>" +
+          actionLabel[play.action] + "</td><td>TC " + formatTrueCount(play) + "</td></tr>";
+      });
+      $("indexTable").innerHTML = html + "</tbody></table>";
+    }
+
+    function nextIndexQuestion() {
+      const play = E.INDEX_PLAYS[Math.floor(Math.random() * E.INDEX_PLAYS.length)];
+      const trueCount = play.atLeast ? play.threshold + (play.threshold === 0 ? 2 : 0) : play.threshold - 1;
+      const canDouble = play.action === "double";
+      const canSurrender = play.action === "surrender";
+      const canSplit = play.action === "split";
+      const pair = play.pairValue == null ? null : play.pairValue;
+      const decision = {
+        total: play.playerTotal,
+        dealerUp: play.dealerUp,
+        soft: play.soft,
+        canDouble,
+        canSurrender,
+        canSplit,
+        pairValue: pair,
+      };
+      const basic = E.strategyAction(decision, { h17: false, das: true });
+      const correct = E.strategyAction(decision, { h17: false, das: true }, trueCount);
+      const choices = [correct];
+      if (basic !== correct) choices.push(basic);
+      else choices.push(correct === "stand" ? "hit" : "stand");
+      if (Math.random() < .5) choices.reverse();
+      $("indexPrompt").textContent = play.name + " · TC " + (trueCount > 0 ? "+" : "") + trueCount;
+      $("indexDrillLog").textContent = "Choose the count-aware action.";
+      const box = $("indexChoices");
+      box.replaceChildren();
+      choices.forEach((choice) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "button action";
+        button.textContent = actionLabel[choice];
+        button.addEventListener("click", () => {
+          $("indexDrillLog").textContent = choice === correct
+            ? "Correct: " + actionLabel[correct] + (correct !== basic ? " differs from basic " + actionLabel[basic] + "." : ".")
+            : "Not this time. The encoded action is " + actionLabel[correct] + ".";
+        });
+        box.appendChild(button);
+      });
+    }
+
+    function activateTab(id, moveFocus, updateHash) {
+      const tabs = [...doc.querySelectorAll("[role='tab'][data-tab]")];
+      const target = tabs.find((tab) => tab.dataset.tab === id) || tabs[0];
+      tabs.forEach((tab) => {
+        const selected = tab === target;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        const panel = $(tab.dataset.tab);
+        panel.hidden = !selected;
+      });
+      if (moveFocus) target.focus();
+      if (updateHash && win.history && win.history.replaceState) {
+        win.history.replaceState(null, "", "#" + target.dataset.tab);
+      }
+    }
+
+    function bindTabs() {
+      const tabs = [...doc.querySelectorAll("[role='tab'][data-tab]")];
+      tabs.forEach((tab, index) => {
+        tab.addEventListener("click", () => activateTab(tab.dataset.tab, false, true));
+        tab.addEventListener("keydown", (event) => {
+          let next = null;
+          if (event.key === "ArrowRight" || event.key === "ArrowDown") next = (index + 1) % tabs.length;
+          if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = (index - 1 + tabs.length) % tabs.length;
+          if (event.key === "Home") next = 0;
+          if (event.key === "End") next = tabs.length - 1;
+          if (next != null) {
+            event.preventDefault();
+            activateTab(tabs[next].dataset.tab, true, true);
+          }
+        });
+      });
+      const hash = win.location.hash.slice(1);
+      if (tabs.some((tab) => tab.dataset.tab === hash)) activateTab(hash, false, false);
+      win.addEventListener("hashchange", () => {
+        const current = win.location.hash.slice(1);
+        if (tabs.some((tab) => tab.dataset.tab === current)) activateTab(current, false, false);
+      });
+    }
+
+    function bindEvents() {
+      $("dealBtn").addEventListener("click", startDeal);
+      $("hitBtn").addEventListener("click", hit);
+      $("standBtn").addEventListener("click", stand);
+      $("doubleBtn").addEventListener("click", doubleDown);
+      $("splitBtn").addEventListener("click", split);
+      $("surrBtn").addEventListener("click", surrender);
+      $("takeInsuranceBtn").addEventListener("click", () => resolveInsurance(true));
+      $("declineInsuranceBtn").addEventListener("click", () => resolveInsurance(false));
+      $("resetBtn").addEventListener("click", resetShoe);
+      $("practiceMode").addEventListener("change", updateModeCopy);
+      $("playH17").addEventListener("change", () => {
+        $("strategyH17").checked = $("playH17").checked;
+        renderStrategy();
+        renderStatus();
+      });
+      $("strategyH17").addEventListener("change", () => {
+        if (state.phase === "idle" || state.phase === "done") $("playH17").checked = $("strategyH17").checked;
+        renderStrategy();
+      });
+      $("strategyNoDas").addEventListener("change", renderStrategy);
+      $("evForm").addEventListener("submit", renderEV);
+      $("drillNext").addEventListener("click", nextDrillCard);
+      $("drillReveal").addEventListener("click", () => {
+        $("drillLog").textContent = "Running count = " + drillShoe.running + ".";
+      });
+      $("drillReset").addEventListener("click", resetDrill);
+      $("indexNext").addEventListener("click", nextIndexQuestion);
+
+      doc.addEventListener("keydown", (event) => {
+        const target = event.target;
+        if (target.matches("input, select, textarea, button, a, summary") || target.isContentEditable) return;
+        const key = event.key.toLowerCase();
+        const handlers = {
+          h: hit, s: stand, d: doubleDown, p: split, r: surrender,
+          i: () => resolveInsurance(true), x: () => resolveInsurance(false),
+          n: startDeal, " ": startDeal,
+        };
+        if (handlers[key]) {
+          event.preventDefault();
+          handlers[key]();
+        }
+      });
+    }
+
+    function init() {
+      bindTabs();
+      bindEvents();
+      renderStrategy();
+      renderIndexTable();
+      nextIndexQuestion();
+      renderEV();
+      updateModeCopy();
+      render();
+    }
+
+    init();
+    return {
+      getSnapshot: () => JSON.parse(JSON.stringify({
+        phase: state.phase,
+        hands: state.hands,
+        activeHand: state.activeHand,
+        balance: state.balance,
+        insuranceNet: state.insuranceNet,
+        splitPerformed: state.splitPerformed,
+      })),
+      actions: { startDeal, hit, stand, doubleDown, split, surrender, resolveInsurance, resetShoe },
+    };
   }
 
-  $("indexNext").onclick = nextIndexDrill;
-  nextIndexDrill();
-
-  setPhase("idle");
-  renderHands();
-})();
+  root.BlackjackLabController = { createController };
+  if (typeof document !== "undefined" && root.BlackjackWeb) {
+    root.blackjackLab = createController(root.BlackjackWeb, document, root);
+  }
+})(typeof window !== "undefined" ? window : globalThis);
