@@ -268,7 +268,13 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure   # run the unit tests
 ./build/blackjack                             # launch
 ./build/blackjack version                     # → blackjack 1.9.0
+cmake --install build --prefix ~/.local       # binary, libbjcore.a, headers, docs
 ```
+
+Options: `-DBLACKJACK_SQLITE=AUTO|ON|OFF` (`ON` fails the configure step when
+SQLite is missing instead of silently falling back to CSV),
+`-DBLACKJACK_WARNINGS_AS_ERRORS=ON`, and `-DBLACKJACK_ENABLE_SANITIZERS=ON`
+(AddressSanitizer + UBSan). `cpack` builds binary and source tarballs.
 
 ### Make (no CMake needed)
 
@@ -276,7 +282,11 @@ ctest --test-dir build --output-on-failure   # run the unit tests
 make          # builds ./blackjack and ./bjtests
 make test     # build + run the tests
 make run      # launch the interactive menu
+make install PREFIX=/usr/local   # honours DESTDIR
 ```
+
+The same switches exist as `make WERROR=1 SANITIZE=1 SQLITE=auto|on|off`.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists the full pre-merge checks.
 
 ---
 
@@ -418,7 +428,11 @@ check that Q / Double-Q / SARSA / Expected SARSA / Monte Carlo all beat the
 random baseline. ENHC tests cover three-card opening order, delayed dealer
 blackjack, visible-card counting, deferred insurance/even money, surrender
 legality, strategy changes, and all-bets versus OBO settlement for both doubles
-and splits. It runs on every push via **GitHub Actions** on Linux and macOS.
+and splits. It runs on every push via **GitHub Actions**: a warnings-as-errors
+CMake build and `ctest` on Linux (SQLite required) and macOS, CLI/JSON smoke
+runs across S17, H17/no-DAS, ENHC and ENHC-OBO rules, CSV + SQLite persistence,
+`cmake --install` and `cpack`, an AddressSanitizer + UBSan build, the Makefile
+build and install, and the browser engine's Node tests.
 
 ```bash
 ctest --test-dir build --output-on-failure

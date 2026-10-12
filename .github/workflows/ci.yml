@@ -6,13 +6,25 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     name: Build & test (${{ matrix.os }})
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            sqlite: "ON"
+          - os: macos-latest
+            sqlite: "AUTO"
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -23,20 +35,133 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DBLACKJACK_WARNINGS_AS_ERRORS=ON
+          -DBLACKJACK_SQLITE=${{ matrix.sqlite }}
 
       - name: Build
-        run: cmake --build build -j
+        run: cmake --build build --parallel 2
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure --timeout 120
 
-      - name: Smoke run
-        run: ./build/blackjack demo
+      - name: CLI and JSON smoke tests
+        shell: bash
+        run: |
+          mkdir -p build/smoke
+          ./build/blackjack version --json > build/smoke/version.json
+          ./build/blackjack indices --json > build/smoke/indices.json
+          ./build/blackjack export-chart basic --format json > build/smoke/chart.json
+          ./build/blackjack eval basic --hands 250 --seed 7 --json > build/smoke/eval.json
+          ./build/blackjack eval basic --hands 250 --seed 7 --h17 --no-das --json > build/smoke/eval-h17-nodas.json
+          ./build/blackjack eval basic --hands 250 --seed 7 --enhc --json > build/smoke/eval-enhc.json
+          ./build/blackjack eval count --hands 250 --seed 7 --enhc-obo --json > build/smoke/eval-enhc-obo.json
+          ./build/blackjack demo --seed 7 --json > build/smoke/demo.json
+          for file in build/smoke/*.json; do
+            python3 -m json.tool "$file" > /dev/null
+          done
+
+      - name: CLI rejects invalid input
+        shell: bash
+        run: |
+          expect_failure() {
+            if "$@" > /dev/null 2>&1; then
+              echo "Expected failure: $*" >&2
+              exit 1
+            fi
+          }
+          expect_failure ./build/blackjack not-a-command
+          expect_failure ./build/blackjack export-chart basic --format invalid
+
+      - name: Verify CSV and SQLite persistence
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build/persistence-smoke
+          cd build/persistence-smoke
+          ../blackjack eval basic --hands 100 --seed 11 --json > result.json
+          python3 -m json.tool result.json > /dev/null
+          python3 - <<'PY'
+          import csv
+          import sqlite3
+
+          with open("stats.csv", newline="", encoding="utf-8") as stream:
+              rows = list(csv.DictReader(stream))
+          assert len(rows) == 1, rows
+          assert rows[0]["agent"] == "Basic-Strategy", rows[0]
+          assert int(rows[0]["hands"]) == 100, rows[0]
+
+          with sqlite3.connect("blackjack.db") as database:
+              row = database.execute(
+                  "SELECT agent, hands FROM training_runs"
+              ).fetchone()
+          assert row == ("Basic-Strategy", 100), row
+          PY
+
+      - name: Install smoke test
+        shell: bash
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/blackjack-install"
+          test -x "$RUNNER_TEMP/blackjack-install/bin/blackjack"
+          test -f "$RUNNER_TEMP/blackjack-install/lib/libbjcore.a"
+          test -f "$RUNNER_TEMP/blackjack-install/include/blackjack/Action.hpp"
+          find "$RUNNER_TEMP/blackjack-install" -name LICENSE -type f | grep -q .
+          find "$RUNNER_TEMP/blackjack-install" -name README.md -type f | grep -q .
+
+      - name: Package smoke test
+        if: runner.os == 'Linux'
+        run: |
+          cpack --config build/CPackConfig.cmake -G TGZ
+          cpack --config build/CPackSourceConfig.cmake -G TGZ
+          test -n "$(find . -maxdepth 1 -name 'blackjack-ai-*.tar.gz' -print -quit)"
+
+  sanitizer:
+    name: AddressSanitizer & UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >-
+          cmake -S . -B build-sanitized
+          -DCMAKE_BUILD_TYPE=Debug
+          -DBLACKJACK_ENABLE_SANITIZERS=ON
+          -DBLACKJACK_WARNINGS_AS_ERRORS=ON
+          -DBLACKJACK_SQLITE=OFF
+      - name: Build
+        run: cmake --build build-sanitized --parallel 2
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-sanitized --output-on-failure --timeout 120
+
+  make:
+    name: Make build & test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SQLite
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Build
+        run: make --jobs 2 WERROR=1 SQLITE=on
+      - name: Test
+        run: make test WERROR=1 SQLITE=on
+      - name: Verify dependency files and install
+        run: |
+          test -f src/Card.d
+          make install WERROR=1 SQLITE=on DESTDIR="$RUNNER_TEMP/blackjack-make-install" PREFIX=/usr
+          test -x "$RUNNER_TEMP/blackjack-make-install/usr/bin/blackjack"
+          test -f "$RUNNER_TEMP/blackjack-make-install/usr/lib/libbjcore.a"
+          test -f "$RUNNER_TEMP/blackjack-make-install/usr/include/blackjack/Action.hpp"
+          test -f "$RUNNER_TEMP/blackjack-make-install/usr/share/doc/blackjack-ai/LICENSE"
 
   web:
     name: Web engine tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

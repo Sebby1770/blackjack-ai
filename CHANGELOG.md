@@ -10,8 +10,24 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   `PRODUCT_STRATEGY.md`, and `CITATION.cff`, plus GitHub issue and pull-request
   templates. Version references point at 1.9.x.
 - README "Responsible use" section linking them.
+- CMake options `BLACKJACK_SQLITE=AUTO|ON|OFF`, `BLACKJACK_WARNINGS_AS_ERRORS`
+  and `BLACKJACK_ENABLE_SANITIZERS`; `cmake --install` (binary, `libbjcore.a`,
+  headers, docs) and CPack binary/source packages. The configure step fails if
+  `project()` VERSION and the CLI's `kVersion` disagree.
+- Makefile `WERROR=1`, `SANITIZE=1`, `SQLITE=auto|on|off`, `make install`
+  with `PREFIX`/`DESTDIR`, header dependency tracking, and a `libbjcore.a`.
+- CI: least-privilege permissions, timeouts, warnings as errors, CLI/JSON smoke
+  runs under S17, H17/no-DAS, ENHC and ENHC-OBO, CSV + SQLite persistence
+  checks, install and package smoke tests, an ASan/UBSan job and a Makefile job.
+- `CONTRIBUTING.md` with the pre-merge build, sanitizer and web checks.
 
 ### Changed
+- `-Wpedantic` joins `-Wall -Wextra` in both build systems; the 1.9 sources are
+  clean under it with Apple clang.
+- CPack source packages keep `*.md` files: `CPACK_VERBATIM_VARIABLES` stops
+  `"\\.d$"` reaching cpack as `".d$"`, and the ignore list now names the real
+  generated files (`stats.csv`, `*.policy`, root binaries) instead of
+  `run_stats.csv` and `policies/`.
 - The README describes the counter's positive edge as a simulated result under
   the modelled rules, and drops the camera card-recognition roadmap item that
   would have advised play at a physical table.
