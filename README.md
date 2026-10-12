@@ -2,7 +2,8 @@
 
 A Blackjack engine in modern **C++17** whose players are driven by agents that
 learn how to play entirely from self-play — no human strategy is hard-coded into
-them — plus a **Hi-Lo card counter** that turns the house edge positive. Seven
+them — plus a **Hi-Lo card counter** that turns the *simulated* house edge
+positive under the modelled rules. Seven
 approaches are implemented and benchmarked against textbook basic strategy and a
 random baseline:
 
@@ -433,10 +434,28 @@ The parts of the original brief not yet built, kept honest as explicit next step
 
 - **Graphical user interface** — a table view (e.g. SFML/Qt) rendering hands, the
   shoe, the live count, and agent decisions, replacing the terminal front end.
-- **OpenCV card recognition** — read real cards from a webcam/image, map them to
-  `Card` objects, and let the trained policy advise on a physical table.
 - **Deep Q-Network** — swap the tabular Q-table for a small neural network to
   generalise across states and incorporate the count as a feature.
+
+Camera-based card recognition that advises on a physical table was dropped from
+the roadmap on purpose: real-time table assistance is out of scope (see
+[`RESPONSIBLE_USE.md`](RESPONSIBLE_USE.md)).
+
+---
+
+## Responsible use
+
+blackjack-ai is an educational simulator and reinforcement-learning lab. It does
+not take wagers, connect to gambling operators, or promise profit; every edge it
+reports is a simulated mean under one exact rule set and seed.
+
+- [`RESPONSIBLE_USE.md`](RESPONSIBLE_USE.md) — what the results mean, safer
+  boundaries, and where to get help.
+- [`BENCHMARK_PROTOCOL.md`](BENCHMARK_PROTOCOL.md) — what a published benchmark
+  must record before anyone quotes it.
+- [`SECURITY.md`](SECURITY.md) — private vulnerability reporting.
+- [`PRODUCT_STRATEGY.md`](PRODUCT_STRATEGY.md) — the ethical guardrails any
+  hosted or paid offering has to keep.
 
 ---
 

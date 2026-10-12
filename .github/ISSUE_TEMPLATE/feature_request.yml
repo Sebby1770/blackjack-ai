@@ -1,0 +1,34 @@
+name: Feature request
+description: Propose a focused, testable improvement
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What research, simulation, or usability problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behaviour, CLI or API shape, and success criteria.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation plan
+      description: Explain how the result can be tested or benchmarked reproducibly.
+  - type: checkboxes
+    id: responsible_use
+    attributes:
+      label: Responsible-use check
+      options:
+        - label: This request does not depend on guaranteed-profit claims or bypassing casino controls.
+          required: true

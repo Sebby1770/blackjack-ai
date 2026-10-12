@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use Blackjack AI Lab in teaching or research, please cite it."
+title: "Blackjack AI Lab: a reproducible reinforcement-learning and probability laboratory"
+type: software
+authors:
+  - family-names: Forbes
+    given-names: Sebastian
+repository-code: "https://github.com/Sebby1770/blackjack-ai"
+url: "https://sebby1770.github.io/blackjack-ai/"
+license: MIT
+version: 1.9.0
+keywords:
+  - reinforcement learning
+  - blackjack
+  - Monte Carlo control
+  - Q-learning
+  - probability education
+  - reproducible simulation
+

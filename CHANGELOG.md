@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+Imports Codex's uncommitted "ethical product upgrade" (written against 1.7.0)
+on top of the 1.8 split engine and 1.9 European no-hole-card rules.
+
+### Added
+- `RESPONSIBLE_USE.md`, `SECURITY.md`, `BENCHMARK_PROTOCOL.md`,
+  `PRODUCT_STRATEGY.md`, and `CITATION.cff`, plus GitHub issue and pull-request
+  templates. Version references point at 1.9.x.
+- README "Responsible use" section linking them.
+
+### Changed
+- The README describes the counter's positive edge as a simulated result under
+  the modelled rules, and drops the camera card-recognition roadmap item that
+  would have advised play at a physical table.
+
 ## 1.9.0 — 2026-09-04
 
 ### Added

@@ -1,0 +1,77 @@
+name: Bug report
+description: Report a reproducible defect in the CLI, simulation, persistence, or web demo
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. For security issues, use private vulnerability reporting instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Run `blackjack version`, or paste the commit hash.
+      placeholder: "1.9.0 or 4260676"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - C++ CLI
+        - Simulation or rules
+        - Learning agent
+        - Policy save or load
+        - CSV or SQLite persistence
+        - Chart or JSON export
+        - Web demo
+        - Build, install, or packaging
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include operating system, compiler, and relevant build options.
+      placeholder: "Ubuntu 24.04, GCC 14, SQLite ON"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Provide a minimal command, seed, rule flags (for example `--h17`, `--no-das`, `--enhc`), and input files where relevant.
+      placeholder: |
+        1. Build with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs or supporting output
+      description: Remove credentials, personal data, and real gambling-account information.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues for this problem.
+          required: true
+        - label: I can reproduce this with the version or commit listed above.
+          required: true
