@@ -29,7 +29,7 @@ void ExpectedSarsaAgent::train(long episodes) {
                 target += cfg_.gamma * expectedEpsilonGreedyQ(ns.state, ns.legal, eps);
             }
 
-            double& cell = q_[st][static_cast<int>(a)];
+            double& cell = q_[st][actionIndex(a)];
             cell += alpha * (target - cell);
 
             s = ns;

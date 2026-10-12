@@ -2,7 +2,11 @@
 // plugs straight into CTest / CI.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -28,7 +32,55 @@ using namespace blackjack;
 
 namespace {
 int g_failures = 0;
+
+// Expose the protected Q lookup so persistence tests can assert values.
+class InspectableTabularAgent : public TabularAgent {
+public:
+    double value(const State& state, Action action) const {
+        return qValue(state, action);
+    }
+    std::string name() const override { return "Inspectable-Tabular"; }
+};
+
+class InspectableDoubleQLearningAgent : public DoubleQLearningAgent {
+public:
+    using DoubleQLearningAgent::DoubleQLearningAgent;
+    double value(const State& state, Action action) const {
+        return qValue(state, action);
+    }
+};
+
+bool writeTextFile(const std::string& path, const std::string& contents) {
+    std::ofstream out(path);
+    out << contents;
+    out.close();
+    return static_cast<bool>(out);
 }
+
+std::string readTextFile(const std::string& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+// Runs `fn` and reports whether it threw an exception of type E.
+template <typename E, typename F>
+bool throwsAs(F&& fn) {
+    try {
+        fn();
+    } catch (const E&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+} // namespace
+
+// Persisted Q rows are written in enum order, so the order is part of the
+// file format: surrender stays column 3 and split is the final column.
+static_assert(actionIndex(Action::Surrender) == 3, "surrender is persisted column 3");
+static_assert(actionIndex(Action::Split) + 1 == kActionCount,
+              "split must be the final persisted action slot");
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
@@ -57,6 +109,16 @@ static void testCards() {
     CHECK(Card(Rank::Ten, Suit::Clubs).value() == 10);
     CHECK(Card(Rank::Seven, Suit::Diamonds).value() == 7);
     CHECK(Card(Rank::Ace, Suit::Spades).isAce());
+}
+
+static void testActionIndexing() {
+    CHECK(actionIndex(Action::Stand) == 0);
+    CHECK(actionIndex(Action::Hit) == 1);
+    CHECK(actionIndex(Action::Double) == 2);
+    CHECK(actionIndex(Action::Surrender) == 3);
+    CHECK(actionIndex(Action::Split) == 4);
+    CHECK(isValidAction(Action::Split));
+    CHECK(!isValidAction(static_cast<Action>(kActionCount)));
 }
 
 static void testHandScoring() {
@@ -103,6 +165,82 @@ static void testDeckAndCount() {
     // Dealing past the end must auto-reshuffle (and reset the count), not crash.
     deck.deal();
     deck.deal();
+}
+
+static void testRuleValidationAndIllegalTransitions() {
+    CHECK(throwsAs<std::invalid_argument>([] { Deck bad(0, 1); (void)bad; }));
+
+    const auto rejects = [](Rules rules) {
+        return throwsAs<std::invalid_argument>([&] { Environment bad(rules, 1); (void)bad; });
+    };
+    Rules bad;
+    bad.blackjackPayout = 0.0;
+    CHECK(rejects(bad));
+    bad.blackjackPayout = std::numeric_limits<double>::quiet_NaN();
+    CHECK(rejects(bad));
+    bad = Rules{};
+    bad.penetration = 1.0;
+    CHECK(rejects(bad));
+    bad.penetration = std::numeric_limits<double>::quiet_NaN();
+    CHECK(rejects(bad));
+    bad = Rules{};
+    bad.numDecks = 0;
+    CHECK(rejects(bad));
+    bad = Rules{};
+    bad.maxSplitHands = 0;
+    CHECK(rejects(bad));
+    CHECK(!throwsAs<std::invalid_argument>([] { validateRules(Rules{}); }));
+
+    Rules noDouble;
+    noDouble.allowDouble = false;
+    noDouble.allowInsurance = false;
+    Environment env(noDouble, 17);
+    Environment::Step step = env.reset();
+    while (step.done) step = env.reset();
+
+    // An illegal or out-of-range action is refused and leaves the round live.
+    CHECK(throwsAs<std::invalid_argument>([&] { (void)env.step(Action::Double); }));
+    CHECK(!env.done());
+    CHECK(throwsAs<std::invalid_argument>([&] { (void)env.step(static_cast<Action>(99)); }));
+    CHECK(!env.done());
+
+    step = env.step(Action::Stand);
+    while (!step.done) step = env.step(Action::Stand);
+    CHECK(throwsAs<std::logic_error>([&] { (void)env.step(Action::Stand); }));
+    CHECK(throwsAs<std::logic_error>([&] { (void)env.resolveInsurance(false); }));
+
+    // Answering an insurance question that was never asked is a caller bug.
+    Environment noOffer(noDouble, 19);
+    step = noOffer.reset();
+    while (step.done) step = noOffer.reset();
+    CHECK(!noOffer.insuranceOffered());
+    CHECK(throwsAs<std::logic_error>([&] { (void)noOffer.resolveInsurance(false); }));
+    CHECK(!noOffer.done());
+}
+
+static void testNextBetTrueCount() {
+    // A cut card just behind the opening deal guarantees the next reset will
+    // reshuffle, so the next wager faces a fresh-shoe count of zero even when
+    // the cards on the table made the live count non-zero.
+    Rules cut;
+    cut.penetration = 0.999;
+    cut.allowInsurance = false;
+    bool sawNonZeroLiveCount = false;
+    for (unsigned seed = 1; seed < 200 && !sawNonZeroLiveCount; ++seed) {
+        Environment env(cut, seed);
+        (void)env.reset();
+        if (env.trueCount() == 0.0) continue;
+        sawNonZeroLiveCount = true;
+        CHECK(env.nextBetTrueCount() == 0.0);
+    }
+    CHECK(sawNonZeroLiveCount);
+
+    Rules noCut;
+    noCut.penetration = 0.0;
+    noCut.allowInsurance = false;
+    Environment env(noCut, 31);
+    (void)env.reset();
+    CHECK(env.nextBetTrueCount() == env.trueCount());
 }
 
 static void testDeckSeedReproducibility() {
@@ -219,6 +357,26 @@ static void testBasicStrategy() {
     // Pair rows are distinct from their hard-total fallback when Split is legal.
     CHECK(bs.act(State{16, 10, false, true, 8}, withSplit) == Action::Split);
     CHECK(bs.act(State{20,  6, false, true, 10}, withSplit) == Action::Stand);
+
+    // Multi-deck S17/H17 table differences.
+    Rules h17Rules;
+    h17Rules.dealerHitsSoft17 = true;
+    BasicStrategyAgent h17(h17Rules);
+    const std::vector<Action> allWithSurrender{
+        Action::Stand, Action::Hit, Action::Double, Action::Surrender
+    };
+    CHECK(bs.act(State{11, 11, false, true}, all) == Action::Hit);
+    CHECK(h17.act(State{11, 11, false, true}, all) == Action::Double);
+    CHECK(bs.act(State{19, 6, true, true}, all) == Action::Stand);
+    CHECK(h17.act(State{19, 6, true, true}, all) == Action::Double);
+    CHECK(bs.act(State{18, 2, true, true}, all) == Action::Stand);
+    CHECK(h17.act(State{18, 2, true, true}, all) == Action::Double);
+    CHECK(bs.act(State{17, 11, false, true}, allWithSurrender) == Action::Stand);
+    CHECK(h17.act(State{17, 11, false, true}, allWithSurrender) == Action::Surrender);
+    CHECK(bs.act(State{15, 11, false, true}, allWithSurrender) == Action::Hit);
+    CHECK(h17.act(State{15, 11, false, true}, allWithSurrender) == Action::Surrender);
+    // Split is decided before surrender: 8,8 vs A splits under H17 too.
+    CHECK(h17.act(State{16, 11, false, true, 8}, withSplit) == Action::Split);
 }
 
 static void testSplitHands() {
@@ -312,6 +470,33 @@ static void testCountingAgent() {
     CHECK(c.decide(State{14, 10, false, true}, withSurr, 3.0) == Action::Surrender);
     CHECK(c.decide(State{14, 10, false, false}, hs, 3.0) == Action::Hit);
 
+    // Fab Four cells that are basic-strategy surrenders fall back to Hit below
+    // their thresholds instead of surrendering at every count.
+    CHECK(c.decide(State{16, 9, false, true}, withSurr, -2.0) == Action::Hit);
+    CHECK(c.decide(State{16, 9, false, true}, withSurr, -1.0) == Action::Surrender);
+    CHECK(c.decide(State{15, 10, false, true}, withSurr, -1.0) == Action::Hit);
+    CHECK(c.decide(State{15, 10, false, true}, withSurr, 0.0) == Action::Surrender);
+    // A basic-strategy surrender with no Fab Four row is unaffected.
+    CHECK(c.decide(State{16, 10, false, true}, withSurr, -2.0) == Action::Surrender);
+
+    // A pair that basic strategy splits is played as a pair: the hand-total
+    // rows must not stand, surrender, or stand-on-12 it out of the split.
+    const std::vector<Action> everything{Action::Stand, Action::Hit, Action::Double,
+                                         Action::Surrender, Action::Split};
+    CHECK(c.decide(State{16, 10, false, true, 8}, everything, 3.0) == Action::Split);
+    CHECK(c.decide(State{16, 9, false, true, 8}, everything, 0.0) == Action::Split);
+    CHECK(c.decide(State{12, 2, false, true, 6}, everything, 4.0) == Action::Split);
+    // ...but a pair basic strategy does not split keeps the total's deviation.
+    CHECK(c.decide(State{14, 10, false, true, 7}, everything, 3.0) == Action::Surrender);
+    // ...and an unsplittable 8,8 (e.g. at the split cap) plays as hard 16.
+    CHECK(c.decide(State{16, 10, false, false, 8}, hs, 0.0) == Action::Stand);
+
+    Rules h17Rules;
+    h17Rules.dealerHitsSoft17 = true;
+    CountingAgent h17(h17Rules);
+    CHECK(c.decide(State{11, 11, false, true}, withDbl, 0.0) == Action::Hit);
+    CHECK(h17.decide(State{11, 11, false, true}, withDbl, 0.0) == Action::Double);
+
     const std::string js = CountingAgent::exportIndexPlays(true);
     CHECK(js.find("16 vs 10") != std::string::npos);
 
@@ -385,24 +570,26 @@ static void testPolicyAgreement() {
 static void testDoubleQLearning() {
     DoubleQLearningAgent::Config cfg;
     cfg.seed = 42;
-    DoubleQLearningAgent dq(cfg);
+    InspectableDoubleQLearningAgent dq(cfg);
     dq.train(50000);
     CHECK(dq.statesLearned() > 0);
 
-    // Averaged Q-values must be finite for every learned state we can probe.
-    const std::vector<Action> full{Action::Stand, Action::Hit, Action::Double};
+    // The averaged table must carry every action column, surrender included,
+    // and every probed value must be finite.
+    const std::vector<Action> full{
+        Action::Stand, Action::Hit, Action::Double, Action::Surrender
+    };
+    bool sawSyncedSurrenderValue = false;
     for (int t = 4; t <= 21; ++t) {
         for (int d = 2; d <= 11; ++d) {
             State s{t, d, false, true};
-            Action a = dq.act(s, full);
-            CHECK(a == Action::Stand || a == Action::Hit || a == Action::Double);
-            // qValue goes through the averaged table.
-            for (Action act : full) {
-                // Access via act is enough; ensure no NaN by checking edge after eval.
-                (void)act;
-            }
+            const Action a = dq.act(s, full);
+            CHECK(hasAction(full, a));
+            for (Action act : full) CHECK(std::isfinite(dq.value(s, act)));
+            if (dq.value(s, Action::Surrender) != 0.0) sawSyncedSurrenderValue = true;
         }
     }
+    CHECK(sawSyncedSurrenderValue);
 
     const Stats s = evaluate(dq, 10000, Rules{}, 555);
     CHECK(std::isfinite(s.edgePerHand()));
@@ -419,6 +606,63 @@ static void testDoubleQLearning() {
     DoubleQLearningAgent avgLoaded;
     CHECK(avgLoaded.load("dq_avg.policy"));
     CHECK(avgLoaded.statesLearned() == dq.statesLearned());
+
+    std::remove("dq_roundtrip.policy");
+    std::remove("dq_avg.policy");
+}
+
+static void testDoubleQPersistenceCompatibility() {
+    const State state{16, 10, false, true};
+    const std::vector<Action> actions{
+        Action::Stand, Action::Hit, Action::Double, Action::Surrender
+    };
+    const std::string legacyPath = "dq_legacy.policy";
+    const std::string modernPath = "dq_modern.policy";
+    const std::string savedPath = "dq_modern_saved.policy";
+    const std::string badPath = "dq_bad.policy";
+
+    // 1.7 dual tables have Stand/Hit/Double only; surrender must not load as
+    // a free 0.0 that outranks every losing action.
+    CHECK(writeTextFile(legacyPath,
+        "# legacy dual q\n"
+        "16 10 0 1 -0.4 -0.2 -0.3 -0.4 -0.2 -0.3\n"));
+    InspectableDoubleQLearningAgent legacy;
+    CHECK(legacy.loadDual(legacyPath));
+    CHECK(legacy.value(state, Action::Surrender) == -0.5);
+    CHECK(legacy.act(state, actions) == Action::Hit);
+
+    // Current v3 rows: 8 state columns, then 5 actions for each table.
+    CHECK(writeTextFile(modernPath,
+        "# blackjack dual-q policy v3\n"
+        "16 10 0 1 0 0 0 0 -1 -1 -1 0.25 -2 -1 -1 -1 0.75 -2\n"));
+    InspectableDoubleQLearningAgent modern;
+    CHECK(modern.loadDual(modernPath));
+    CHECK(modern.value(state, Action::Surrender) == 0.5);
+    CHECK(modern.act(state, actions) == Action::Surrender);
+    CHECK(modern.saveDual(savedPath));
+
+    InspectableDoubleQLearningAgent roundTrip;
+    CHECK(roundTrip.loadDual(savedPath));
+    CHECK(roundTrip.value(state, Action::Surrender) == 0.5);
+    CHECK(roundTrip.act(state, actions) == Action::Surrender);
+
+    // A malformed later row, an empty file, or a fractional state column must
+    // not replace (or partially replace) a live policy.
+    CHECK(writeTextFile(badPath,
+        "16 10 0 1 0 0 0 0 -1 -1 -1 1 -2 -1 -1 -1 1 -2\n"
+        "malformed row\n"));
+    CHECK(!modern.loadDual(badPath));
+    CHECK(writeTextFile(badPath, "# no rows\n"));
+    CHECK(!modern.loadDual(badPath));
+    CHECK(writeTextFile(badPath, "16.5 10 0 1 0 0 0 0 -1 -1 -1 1 -2 -1 -1 -1 1 -2\n"));
+    CHECK(!modern.loadDual(badPath));
+    CHECK(modern.statesLearned() == 1);
+    CHECK(modern.value(state, Action::Surrender) == 0.5);
+
+    std::remove(legacyPath.c_str());
+    std::remove(modernPath.c_str());
+    std::remove(savedPath.c_str());
+    std::remove(badPath.c_str());
 }
 
 static void testSarsaAndExpectedSarsa() {
@@ -441,6 +685,8 @@ static void testSarsaAndExpectedSarsa() {
     CHECK(es.save("esarsa_roundtrip.policy"));
     ExpectedSarsaAgent esLoaded;
     CHECK(esLoaded.load("esarsa_roundtrip.policy"));
+    std::remove("sarsa_roundtrip.policy");
+    std::remove("esarsa_roundtrip.policy");
     CHECK(esLoaded.statesLearned() == es.statesLearned());
 
     // Actions are always legal.
@@ -701,6 +947,23 @@ static void testHard11AcrossRules() {
           Action::Hit);
 }
 
+static void testMonteCarloSurrenderAction() {
+    // 1.7 sized Monte Carlo visit counts for three actions, so the first
+    // surrender sample wrote past the array. Explore every action uniformly.
+    MonteCarloAgent::Config cfg;
+    cfg.epsilonStart = 1.0;
+    cfg.epsilonEnd = 1.0;
+    cfg.rules.allowSurrender = true;
+    cfg.seed = 1234;
+    MonteCarloAgent mc(cfg);
+    mc.train(5000);
+    CHECK(mc.statesLearned() > 0);
+
+    const Stats stats = evaluate(mc, 1000, cfg.rules, 4321);
+    CHECK(stats.hands == 1000);
+    CHECK(std::isfinite(stats.edgePerHand()));
+}
+
 static void testBasicStrategyNearBreakEven() {
     BasicStrategyAgent basic;
     const Stats sb = evaluate(basic, 50000, Rules{}, 555);
@@ -792,6 +1055,52 @@ static void testHoleCardNotCountedUntilReveal() {
             CHECK(env.runningCount() == seen + hole);
         }
     }
+}
+
+static void testHoleCardCountedOnceAfterPlayerTerminalAction() {
+    // The 1.9 table model exposes the US hole card at round end even when the
+    // player busts or surrenders, so the counter sees it exactly once.
+    // (Codex's draft hid it instead; BENCHMARK_PROTOCOL.md asks for this
+    // observer assumption to be stated, and README/DESIGN do.)
+    const auto visibleCount = [](const Environment& env) {
+        int count = 0;
+        for (const Card& card : env.dealer().cards()) count += Deck::hiLoValue(card);
+        for (std::size_t h = 0; h < env.playerHandCount(); ++h)
+            for (const Card& card : env.playerHand(h).cards()) count += Deck::hiLoValue(card);
+        return count;
+    };
+
+    Rules surrenderRules;
+    surrenderRules.allowSurrender = true;
+    surrenderRules.allowInsurance = false;
+    bool checkedSurrender = false;
+    for (unsigned seed = 1; seed < 200 && !checkedSurrender; ++seed) {
+        Environment env(surrenderRules, seed);
+        Environment::Step step = env.reset();
+        if (step.done || !hasAction(step.legal, Action::Surrender)) continue;
+        step = env.step(Action::Surrender);
+        CHECK(step.done);
+        CHECK(env.dealer().size() == 2);
+        CHECK(env.runningCount() == visibleCount(env));
+        checkedSurrender = true;
+    }
+    CHECK(checkedSurrender);
+
+    Rules hitRules;
+    hitRules.allowInsurance = false;
+    hitRules.allowSplit = false;
+    bool checkedBust = false;
+    for (unsigned seed = 1; seed < 200 && !checkedBust; ++seed) {
+        Environment env(hitRules, seed);
+        Environment::Step step = env.reset();
+        if (step.done) continue;
+        while (!step.done) step = env.step(Action::Hit);
+        if (!env.player().isBust()) continue;
+        CHECK(env.dealer().size() == 2);       // no dealer draw after a bust
+        CHECK(env.runningCount() == visibleCount(env));
+        checkedBust = true;
+    }
+    CHECK(checkedBust);
 }
 
 static void testLateSurrender() {
@@ -1109,12 +1418,79 @@ static void testPolicyRoundTrip() {
     QLearningAgent loaded;
     CHECK(loaded.load("q_roundtrip.policy"));
     CHECK(loaded.statesLearned() == q.statesLearned());
+    std::remove("q_roundtrip.policy");
+}
+
+static void testPolicyPersistenceCompatibilityAndStrictness() {
+    const State state{16, 10, false, true};
+    const std::vector<Action> actions{
+        Action::Stand, Action::Hit, Action::Double, Action::Surrender
+    };
+    const std::string legacyPath = "q_legacy.policy";
+    const std::string precisePath = "q_precise.policy";
+    const std::string savedAPath = "q_saved_a.policy";
+    const std::string savedBPath = "q_saved_b.policy";
+    const std::string badPath = "q_bad.policy";
+
+    // v1 rows predate surrender: it loads at its known -0.5, not a free 0.0.
+    CHECK(writeTextFile(legacyPath,
+        "# blackjack policy v1\n"
+        "16 10 0 1 -0.4 -0.2 -0.3\n"));
+    InspectableTabularAgent legacy;
+    CHECK(legacy.load(legacyPath));
+    CHECK(legacy.value(state, Action::Surrender) == -0.5);
+    CHECK(legacy.act(state, actions) == Action::Hit);
+
+    // 1.7's v2 rows carry surrender; full double precision survives a save.
+    const double precise = 0.12345678901234566;
+    CHECK(writeTextFile(precisePath,
+        "# blackjack policy v2\n"
+        "16 10 0 1 -1 -1 -1 0.12345678901234566\n"));
+    InspectableTabularAgent modern;
+    CHECK(modern.load(precisePath));
+    CHECK(modern.value(state, Action::Surrender) == precise);
+    CHECK(modern.save(savedAPath));
+    CHECK(modern.save(savedBPath));
+    CHECK(readTextFile(savedAPath) == readTextFile(savedBPath));
+
+    InspectableTabularAgent roundTrip;
+    CHECK(roundTrip.load(savedAPath));
+    CHECK(roundTrip.value(state, Action::Surrender) == precise);
+
+    // Loading is all-or-nothing and rejects short rows, duplicate states,
+    // files with no rows, trailing tokens, out-of-range or fractional state
+    // fields, and non-finite values.
+    const char* const badFiles[] = {
+        "16 10 0 1 -1 -1 -1 1\n17 10 0 1 -1 -1\n",
+        "16 10 0 1 -1 -1 -1 1\n16 10 0 1 -1 -1 -1 1\n",
+        "# no rows\n",
+        "16 10 0 1 -1 -1 -1 1 trailing\n",
+        "22 10 0 1 -1 -1 -1 1\n",
+        "16.5 10 0 1 -1 -1 -1 1\n",
+        "16 10 0 1 -1 -1 -1 nan\n",
+        "16 10 0 1 0 0 0 0 -1 -1 -1 1 inf\n",
+    };
+    for (const char* contents : badFiles) {
+        CHECK(writeTextFile(badPath, contents));
+        CHECK(!modern.load(badPath));
+        CHECK(modern.statesLearned() == 1);
+        CHECK(modern.value(state, Action::Surrender) == precise);
+    }
+
+    std::remove(legacyPath.c_str());
+    std::remove(precisePath.c_str());
+    std::remove(savedAPath.c_str());
+    std::remove(savedBPath.c_str());
+    std::remove(badPath.c_str());
 }
 
 int main() {
     testCards();
+    testActionIndexing();
     testHandScoring();
     testDeckAndCount();
+    testRuleValidationAndIllegalTransitions();
+    testNextBetTrueCount();
     testDeckSeedReproducibility();
     testEnvironmentInvariants();
     testRulesAffectGame();
@@ -1128,8 +1504,10 @@ int main() {
     testStrategyChart();
     testPolicyAgreement();
     testDoubleQLearning();
+    testDoubleQPersistenceCompatibility();
     testSarsaAndExpectedSarsa();
     testExpectedSarsaFinite();
+    testMonteCarloSurrenderAction();
     testLearningBeatsRandom();
     testBasicStrategyNearBreakEven();
     testCountingRuns();
@@ -1138,12 +1516,14 @@ int main() {
     testBankrollSimRuns();
     testUncountedDeal();
     testHoleCardNotCountedUntilReveal();
+    testHoleCardCountedOnceAfterPlayerTerminalAction();
     testLateSurrender();
     testEuropeanNoHoleCardTiming();
     testEnhcDoubleAndSplitLiability();
     testEnhcInsuranceAndSurrender();
     testEnhcBasicStrategy();
     testPolicyRoundTrip();
+    testPolicyPersistenceCompatibilityAndStrictness();
 
     if (g_failures == 0) {
         std::cout << "ALL TESTS PASSED\n";

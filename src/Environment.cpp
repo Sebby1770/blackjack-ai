@@ -7,19 +7,29 @@
 
 namespace blackjack {
 
-Environment::Environment(const Rules& rules, unsigned seed)
-    : rules_(rules), deck_(rules.numDecks, seed) {
-    if (!std::isfinite(rules_.blackjackPayout) || rules_.blackjackPayout <= 0.0)
-        throw std::invalid_argument("blackjack payout must be positive");
-    if (!std::isfinite(rules_.penetration) ||
-        rules_.penetration < 0.0 || rules_.penetration >= 1.0)
-        throw std::invalid_argument("penetration must be in [0, 1)");
-    if (rules_.maxSplitHands < 1 || rules_.maxSplitHands > 32)
-        throw std::invalid_argument("maxSplitHands must be in [1, 32]");
+namespace {
+const Rules& validated(const Rules& rules) {
+    validateRules(rules);
+    return rules;
 }
+} // namespace
+
+// Validate before the Deck member is built from rules.numDecks.
+Environment::Environment(const Rules& rules, unsigned seed)
+    : rules_(validated(rules)), deck_(rules.numDecks, seed) {}
 
 double Environment::trueCount() const {
     return runningCount() / std::max(1.0, decksRemaining());
+}
+
+bool Environment::shuffleBeforeNextRound() const {
+    return deck_.remaining() < rules_.penetration * deck_.size();
+}
+
+double Environment::nextBetTrueCount() const {
+    // reset() retires the shoe at the cut card before dealing, so a wager
+    // placed now is made against a fresh shoe whose count is exactly zero.
+    return shuffleBeforeNextRound() ? 0.0 : trueCount();
 }
 
 double Environment::totalWager() const {
@@ -105,7 +115,7 @@ std::vector<Action> Environment::legalActions() const {
 }
 
 Environment::Step Environment::reset(bool offerInsurance) {
-    if (deck_.remaining() < rules_.penetration * deck_.size()) deck_.shuffle();
+    if (shuffleBeforeNextRound()) deck_.shuffle();
     hands_.clear();
     hands_.push_back(PlayerHand{});
     currentHand_ = 0;
@@ -184,10 +194,12 @@ Environment::Step Environment::peekAndSettleNaturals(double insurancePnl) {
 }
 
 Environment::Step Environment::resolveInsurance(bool take) {
-    if (!insuranceOffered_) {
-        if (done_) return {observe(), 0.0, true, {}};
-        return {observe(), 0.0, false, legalActions()};
-    }
+    // Answering an insurance question that was never asked is a caller bug;
+    // a silent no-op step would hide it.
+    if (done_)
+        throw std::logic_error("cannot resolve insurance after the round is complete");
+    if (!insuranceOffered_)
+        throw std::logic_error("insurance is not currently offered");
     insuranceOffered_ = false;
 
     if (usesEuropeanNoHoleCard()) {

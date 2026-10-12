@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cmath>
+#include <stdexcept>
+
 namespace blackjack {
 
 // When the dealer receives and checks the second card. US peek is the existing
@@ -43,5 +46,20 @@ struct Rules {
     DealerBlackjackRule dealerBlackjackRule =
         DealerBlackjackRule::LoseAllBets; // used only by EuropeanNoHoleCard
 };
+
+// Throws std::invalid_argument for a rule set no table can deal. Environment
+// calls this on construction; the CLI calls it up front so every command,
+// including ones that never deal a hand, rejects the same bad flags.
+inline void validateRules(const Rules& rules) {
+    if (rules.numDecks < 1)
+        throw std::invalid_argument("numDecks must be at least 1");
+    if (!std::isfinite(rules.blackjackPayout) || rules.blackjackPayout <= 0.0)
+        throw std::invalid_argument("blackjack payout must be positive");
+    if (!std::isfinite(rules.penetration) ||
+        rules.penetration < 0.0 || rules.penetration >= 1.0)
+        throw std::invalid_argument("penetration must be in [0, 1)");
+    if (rules.maxSplitHands < 1 || rules.maxSplitHands > 32)
+        throw std::invalid_argument("maxSplitHands must be in [1, 32]");
+}
 
 } // namespace blackjack

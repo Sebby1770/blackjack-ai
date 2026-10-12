@@ -18,13 +18,13 @@ namespace blackjack {
 double DoubleQLearningAgent::qAValue(const State& s, Action a) const {
     auto it = qA_.find(s);
     if (it == qA_.end()) return 0.0;
-    return it->second[static_cast<int>(a)];
+    return it->second[actionIndex(a)];
 }
 
 double DoubleQLearningAgent::qBValue(const State& s, Action a) const {
     auto it = qB_.find(s);
     if (it == qB_.end()) return 0.0;
-    return it->second[static_cast<int>(a)];
+    return it->second[actionIndex(a)];
 }
 
 double DoubleQLearningAgent::avgQ(const State& s, Action a) const {
@@ -34,9 +34,9 @@ double DoubleQLearningAgent::avgQ(const State& s, Action a) const {
 void DoubleQLearningAgent::syncAveraged(const State& s) {
     QRow& row = q_[s];
     for (std::size_t i = 0; i < kActionCount; ++i) {
-        const double a = qA_.count(s) ? qA_[s][static_cast<std::size_t>(i)] : 0.0;
-        const double b = qB_.count(s) ? qB_[s][static_cast<std::size_t>(i)] : 0.0;
-        row[static_cast<std::size_t>(i)] = 0.5 * (a + b);
+        const double a = qA_.count(s) ? qA_[s][i] : 0.0;
+        const double b = qB_.count(s) ? qB_[s][i] : 0.0;
+        row[i] = 0.5 * (a + b);
     }
 }
 
@@ -117,10 +117,10 @@ void DoubleQLearningAgent::train(long episodes) {
             }
 
             if (updateA) {
-                double& cell = qA_[st][static_cast<int>(a)];
+                double& cell = qA_[st][actionIndex(a)];
                 cell += alpha * (target - cell);
             } else {
-                double& cell = qB_[st][static_cast<int>(a)];
+                double& cell = qB_[st][actionIndex(a)];
                 cell += alpha * (target - cell);
             }
             syncAveraged(st);
@@ -194,6 +194,7 @@ bool DoubleQLearningAgent::loadDual(const std::string& path) {
     if (!f) return false;
     std::unordered_map<State, QRow, StateHash> loadedA;
     std::unordered_map<State, QRow, StateHash> loadedB;
+    bool sawRow = false;
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -205,6 +206,17 @@ bool DoubleQLearningAgent::loadDual(const std::string& path) {
                            values.size() != 18))
             return false;
 
+        const bool v3 = values.size() == 18;
+        const bool v2 = values.size() == 15;
+        const std::size_t stateColumns = v3 ? 8 : (v2 ? 5 : 4);
+        // State columns are small integers; reject anything else before the
+        // int conversion ("16.5", inf, 1e300).
+        for (std::size_t i = 0; i < stateColumns; ++i) {
+            if (!std::isfinite(values[i]) || std::floor(values[i]) != values[i] ||
+                std::fabs(values[i]) > 1000.0)
+                return false;
+        }
+
         State s;
         s.playerTotal = static_cast<int>(values[0]);
         s.dealerUpValue = static_cast<int>(values[1]);
@@ -212,8 +224,6 @@ bool DoubleQLearningAgent::loadDual(const std::string& path) {
         const int cd = static_cast<int>(values[3]);
         s.usableAce = ua != 0;
         s.canDouble = cd != 0;
-        const bool v3 = values.size() == 18;
-        const bool v2 = values.size() == 15;
         if (v2 || v3) s.pairValue = static_cast<int>(values[4]);
         int fromSplit = 0;
         if (v3) {
@@ -233,17 +243,23 @@ bool DoubleQLearningAgent::loadDual(const std::string& path) {
             return false;
 
         QRow a{}, b{};
-        const std::size_t offset = v3 ? 8 : (v2 ? 5 : 4);
+        const std::size_t offset = stateColumns;
         const std::size_t width = (v2 || v3) ? kActionCount : 3;
         for (std::size_t i = 0; i < width; ++i) {
             a[i] = values[offset + i];
             b[i] = values[offset + width + i];
             if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return false;
         }
+        if (width == 3) {
+            // 1.7 dual tables stored Stand/Hit/Double only.
+            a[actionIndex(Action::Surrender)] = kLegacySurrenderValue;
+            b[actionIndex(Action::Surrender)] = kLegacySurrenderValue;
+        }
         if (!loadedA.emplace(s, a).second || !loadedB.emplace(s, b).second)
             return false;
+        sawRow = true;
     }
-    if (f.bad()) return false;
+    if (f.bad() || !sawRow) return false;
     qA_.swap(loadedA);
     qB_.swap(loadedB);
     q_.clear();

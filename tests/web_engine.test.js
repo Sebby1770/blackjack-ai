@@ -170,6 +170,23 @@ test("infinite-deck EV: optimal continuation after a hit, one-card double, rule 
   assert.ok(E.infiniteDeckEV(18, 11, false, { h17: true }).stand < E.infiniteDeckEV(18, 11, false, {}).stand);
 });
 
+test("countAction mirrors CountingAgent: Fab Four both sides, pairs played as pairs", () => {
+  // Same cells as testCountingAgent in tests/tests.cpp.
+  assert.equal(E.countAction(16, 9, false, -2, true, true), "hit");
+  assert.equal(E.countAction(16, 9, false, -1, true, true), "surrender");
+  assert.equal(E.countAction(15, 10, false, -1, true, true), "hit");
+  assert.equal(E.countAction(15, 10, false, 0, true, true), "surrender");
+  assert.equal(E.countAction(16, 10, false, -2, true, true), "surrender");
+  const pair = (value) => ({ pairValue: value, canSplit: true, rules: {} });
+  assert.equal(E.countAction(16, 10, false, 3, true, true, pair(8)), "split");
+  assert.equal(E.countAction(16, 9, false, 0, true, true, pair(8)), "split");
+  assert.equal(E.countAction(12, 2, false, 4, true, true, pair(6)), "split");
+  assert.equal(E.countAction(14, 10, false, 3, true, true, pair(7)), "surrender");
+  assert.equal(E.countAction(16, 10, false, 0, false, false, { pairValue: 8, canSplit: false }), "stand");
+  assert.equal(E.countAction(20, 6, false, 4, true, true, pair(10)), "split");
+  assert.equal(E.countAction(20, 6, false, 3, true, true, pair(10)), "stand");
+});
+
 // Parity with the C++ engine. Set BLACKJACK_BIN to a built `blackjack` binary
 // (CI does) to compare every chart cell and index row; skipped otherwise.
 const BIN = process.env.BLACKJACK_BIN;

@@ -212,23 +212,30 @@
     return null;
   }
 
+  // Mirrors CountingAgent::decide. A pair that basic strategy splits is played
+  // as a pair (only pair rows apply), and a Fab Four row decides both sides of
+  // its index: below the threshold the play is "do not surrender".
   function countAction(total, dealerUp, soft, trueCount, canDouble, canSurrender, options) {
     const settings = options || {};
-    if (settings.pairValue != null && settings.canSplit) {
-      const pairDeviation = indexAction(total, dealerUp, soft, trueCount, canDouble, canSurrender, {
-        ...settings,
-        onlyPair: true,
-      });
-      if (pairDeviation) return pairDeviation;
-      return basicPairAction(settings.pairValue, dealerUp, {
+    const pair = settings.pairValue != null && !!settings.canSplit;
+    const basic = (surrenderAllowed) => (pair
+      ? basicPairAction(settings.pairValue, dealerUp, {
         canSplit: true,
         canDouble,
-        canSurrender,
+        canSurrender: surrenderAllowed,
         rules: settings.rules,
-      });
-    }
-    return indexAction(total, dealerUp, soft, trueCount, canDouble, canSurrender, settings) ||
-      basicAction(total, dealerUp, soft, canDouble, canSurrender, settings.rules);
+      })
+      : basicAction(total, dealerUp, soft, canDouble, surrenderAllowed, settings.rules));
+    const playAsPair = pair && basic(canSurrender) === "split";
+    const deviation = indexAction(total, dealerUp, soft, trueCount, canDouble, canSurrender, {
+      ...settings,
+      onlyPair: playAsPair,
+    });
+    if (deviation) return deviation;
+    const fabFourCell = INDEX_PLAYS.some((play) => play.action === "surrender" &&
+      play.playerTotal === total && play.dealerUp === dealerUp && !!play.soft === !!soft);
+    if (canSurrender && !playAsPair && fabFourCell) return basic(false);
+    return basic(canSurrender);
   }
 
   function strategyAction(state, rules, trueCount) {

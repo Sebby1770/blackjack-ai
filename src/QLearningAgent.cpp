@@ -30,7 +30,7 @@ void QLearningAgent::train(long episodes) {
             double target = ns.reward;
             if (!ns.done) target += cfg_.gamma * maxQ(ns.state, ns.legal);
 
-            double& cell = q_[st][static_cast<int>(a)];
+            double& cell = q_[st][actionIndex(a)];
             cell += alpha * (target - cell);
 
             s = ns;

@@ -14,7 +14,8 @@ Record all of the following in a machine-readable manifest:
 - training seeds and evaluation seeds;
 - training episodes and evaluation rounds;
 - every table rule, including decks, S17/H17, payout, penetration, surrender,
-  insurance, doubling, and any sit-out model;
+  insurance, doubling, splitting (DAS, split cap, ace resplits and hits), US
+  peek versus European no-hole-card (all bets or OBO), and any sit-out model;
 - action/state schema versions;
 - generated-at timestamp and uncertainty method;
 - SHA-256 checksums for the executable, policies, raw results, and manifest.
@@ -97,7 +98,7 @@ Each promoted benchmark should ship under `benchmarks/<release>/` with:
 ```text
 manifest.json
 summary.json
-raw-runs.csv
+raw-runs.json
 policies/
 SHA256SUMS
 README.md

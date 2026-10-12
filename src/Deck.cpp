@@ -1,6 +1,7 @@
 #include "blackjack/Deck.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 
 namespace blackjack {
 
@@ -14,6 +15,7 @@ int Deck::hiLoValue(const Card& c) {
 }
 
 Deck::Deck(int numDecks, unsigned seed) : numDecks_(numDecks), rng_(seed) {
+    if (numDecks_ < 1) throw std::invalid_argument("numDecks must be at least 1");
     build();
     shuffle();
 }

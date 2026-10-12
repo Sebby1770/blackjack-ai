@@ -71,8 +71,12 @@ public:
     int    runningCount() const { return deck_.runningCount(); }
     double decksRemaining() const { return deck_.decksRemaining(); }
     double trueCount() const;
+    // Count to size the next opening wager on. When reset() will retire the
+    // shoe at the cut card first, that wager faces a fresh shoe: zero.
+    double nextBetTrueCount() const;
 
 private:
+    bool shuffleBeforeNextRound() const;
     State observe() const;
     std::vector<Action> legalActions() const;
     bool canDoubleNow() const;

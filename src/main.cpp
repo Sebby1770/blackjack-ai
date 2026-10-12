@@ -1,10 +1,13 @@
 #include <algorithm>
+#include <climits>
+#include <cmath>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,18 +33,59 @@ namespace {
 constexpr const char* kVersion = "1.9.0";
 
 // ----- tiny argument helpers ------------------------------------------------
+// Bad input is a std::invalid_argument; main() reports it and exits non-zero
+// instead of silently running with a default, a truncated number ("12abc"),
+// or an untrained policy.
+
+// The value after `flag`, or nullptr when the flag is absent. A flag given as
+// the last argument with no value is an error, not "absent".
+const std::string* flagValue(const std::vector<std::string>& a, const std::string& flag) {
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i] != flag) continue;
+        if (i + 1 >= a.size())
+            throw std::invalid_argument(flag + " needs a value");
+        return &a[i + 1];
+    }
+    return nullptr;
+}
 
 long argLong(const std::vector<std::string>& a, const std::string& flag, long def) {
-    for (std::size_t i = 0; i + 1 < a.size(); ++i)
-        if (a[i] == flag) return std::stol(a[i + 1]);
-    return def;
+    const std::string* text = flagValue(a, flag);
+    if (!text) return def;
+    std::size_t used = 0;
+    long value = 0;
+    try {
+        value = std::stol(*text, &used);
+    } catch (const std::exception&) {
+        used = 0;
+    }
+    if (used == 0 || used != text->size())
+        throw std::invalid_argument(flag + " expects a whole number, got '" + *text + "'");
+    return value;
+}
+
+long argLongInRange(const std::vector<std::string>& a, const std::string& flag,
+                    long def, long lo, long hi) {
+    const long value = argLong(a, flag, def);
+    if (value < lo || value > hi) {
+        const std::string range = hi == LONG_MAX
+            ? "at least " + std::to_string(lo)
+            : "between " + std::to_string(lo) + " and " + std::to_string(hi);
+        throw std::invalid_argument(flag + " must be " + range + ", got " +
+                                    std::to_string(value));
+    }
+    return value;
+}
+
+// Hand and episode counts: at least one, so "--hands -1" cannot mean "none".
+long argCount(const std::vector<std::string>& a, const std::string& flag, long def) {
+    return argLongInRange(a, flag, def, 1, LONG_MAX);
 }
 
 std::string argStr(const std::vector<std::string>& a, const std::string& flag,
                    const std::string& def) {
-    for (std::size_t i = 0; i + 1 < a.size(); ++i)
-        if (a[i] == flag) return a[i + 1];
-    return def;
+    const std::string* text = flagValue(a, flag);
+    return text ? *text : def;
 }
 
 bool hasFlag(const std::vector<std::string>& a, const std::string& v) {
@@ -49,16 +93,25 @@ bool hasFlag(const std::vector<std::string>& a, const std::string& v) {
 }
 
 double argDouble(const std::vector<std::string>& a, const std::string& flag, double def) {
-    for (std::size_t i = 0; i + 1 < a.size(); ++i)
-        if (a[i] == flag) return std::stod(a[i + 1]);
-    return def;
+    const std::string* text = flagValue(a, flag);
+    if (!text) return def;
+    std::size_t used = 0;
+    double value = 0.0;
+    try {
+        value = std::stod(*text, &used);
+    } catch (const std::exception&) {
+        used = 0;
+    }
+    if (used == 0 || used != text->size() || !std::isfinite(value))
+        throw std::invalid_argument(flag + " expects a finite number, got '" + *text + "'");
+    return value;
 }
 
 // Build a Rules from CLI flags. US peek remains the default; --enhc models a
 // European no-hole-card game and --enhc-obo protects added split/double bets.
 Rules parseRules(const std::vector<std::string>& a) {
     Rules r;
-    r.numDecks         = static_cast<int>(argLong(a, "--decks", r.numDecks));
+    r.numDecks         = static_cast<int>(argLongInRange(a, "--decks", r.numDecks, 1, 1000));
     r.dealerHitsSoft17 = hasFlag(a, "--h17");
     r.blackjackPayout  = argDouble(a, "--payout", r.blackjackPayout);
     if (hasFlag(a, "--no-double")) r.allowDouble = false;
@@ -66,8 +119,8 @@ Rules parseRules(const std::vector<std::string>& a) {
     if (hasFlag(a, "--no-insurance")) r.allowInsurance = false;
     if (hasFlag(a, "--no-split")) r.allowSplit = false;
     if (hasFlag(a, "--no-das")) r.doubleAfterSplit = false;
-    r.maxSplitHands = static_cast<int>(argLong(a, "--max-split-hands",
-                                               r.maxSplitHands));
+    r.maxSplitHands = static_cast<int>(argLongInRange(a, "--max-split-hands",
+                                                      r.maxSplitHands, 1, 32));
     if (hasFlag(a, "--resplit-aces")) r.resplitAces = true;
     if (hasFlag(a, "--hit-split-aces")) r.hitSplitAces = true;
     if (hasFlag(a, "--enhc") || hasFlag(a, "--enhc-obo") ||
@@ -78,18 +131,20 @@ Rules parseRules(const std::vector<std::string>& a) {
         r.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
     }
     r.penetration = argDouble(a, "--penetration", r.penetration);
+    validateRules(r);
     return r;
 }
 
 unsigned parseSeed(const std::vector<std::string>& a, unsigned def = 2024) {
-    return static_cast<unsigned>(argLong(a, "--seed", static_cast<long>(def)));
+    return static_cast<unsigned>(argLongInRange(a, "--seed", static_cast<long>(def),
+                                                0, static_cast<long>(UINT_MAX)));
 }
 
 // Progress interval: --progress-every N wins; else --progress => every 10%.
 long parseProgressEvery(const std::vector<std::string>& a, long episodes) {
-    // argLong returns def when the flag is absent; use 0 as sentinel.
-    const long explicitEvery = argLong(a, "--progress-every", -1);
-    if (explicitEvery > 0) return explicitEvery;
+    // 0 means "no progress output".
+    if (flagValue(a, "--progress-every"))
+        return argCount(a, "--progress-every", 1);
     if (hasFlag(a, "--progress")) {
         if (episodes <= 0) return 0;
         const long step = episodes / 10;
@@ -198,18 +253,17 @@ std::string statsToJsonObject(const std::string& agent, const Stats& s,
 // ----- agent construction ---------------------------------------------------
 
 // Prepare a freshly-built tabular agent: load a saved policy if `in` is given,
-// otherwise train it for `episodes` hands.
+// otherwise train it for `episodes` hands. A policy that cannot be loaded is
+// an error: scoring an untrained table under the policy's name would report
+// numbers for a model nobody trained.
 void prepareTabular(TabularAgent& agent, const std::string& in, long episodes,
                     const std::function<void()>& train, bool quiet = false) {
     if (!in.empty()) {
-        if (agent.load(in)) {
-            if (!quiet)
-                std::cout << "Loaded " << agent.statesLearned()
-                          << " states from " << in << "\n";
-        } else if (!quiet) {
-            std::cout << "Could not load " << in
-                      << " (using an untrained policy).\n";
-        }
+        if (!agent.load(in))
+            throw std::runtime_error("could not load a policy from '" + in + "'");
+        if (!quiet)
+            std::cout << "Loaded " << agent.statesLearned()
+                      << " states from " << in << "\n";
     } else {
         if (!quiet) std::cout << "Training for " << episodes << " episodes...\n";
         train();
@@ -267,16 +321,19 @@ std::unique_ptr<Agent> makeAgent(const std::string& which, const std::string& in
         prepareTabular(*a, in, episodes, [&] { a->train(episodes); }, quiet);
         return a;
     }
-    // Default: single Q-Learning ("q", "ql", or unknown learner names).
-    QLearningAgent::Config c; c.rules = rules; c.seed = seed;
-    c.progressEvery = progressEvery;
-    auto a = std::make_unique<QLearningAgent>(c);
-    prepareTabular(*a, in, episodes, [&] { a->train(episodes); }, quiet);
-    return a;
+    if (which == "q" || which == "ql" || which == "qlearning" || which == "q-learning") {
+        QLearningAgent::Config c; c.rules = rules; c.seed = seed;
+        c.progressEvery = progressEvery;
+        auto a = std::make_unique<QLearningAgent>(c);
+        prepareTabular(*a, in, episodes, [&] { a->train(episodes); }, quiet);
+        return a;
+    }
+    throw std::invalid_argument("unknown agent '" + which +
+                                "' (use q, dq, sarsa, esarsa, mc, basic, random, or count)");
 }
 
 bool isLearnedAgent(const std::string& which) {
-    return which == "q" || which == "ql" || which == "qlearning" ||
+    return which == "q" || which == "ql" || which == "qlearning" || which == "q-learning" ||
            which == "mc" || which == "montecarlo" ||
            which == "dq" || which == "doubleq" || which == "double-q" ||
            which == "sarsa" ||
@@ -287,7 +344,7 @@ bool isLearnedAgent(const std::string& which) {
 // ----- sub-commands ---------------------------------------------------------
 
 int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
-               bool jsonMode, long progressEvery) {
+               bool jsonMode, long progressEvery, bool persist = true) {
     if (!jsonMode) {
         banner();
         rulesLine(rules);
@@ -390,6 +447,7 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
                   << "Basic=" << (ab * 100.0) << "%\n";
     }
 
+    if (persist) {
     StatsStore store(".");
     store.recordRun("Random", 0, sr);
     store.recordRun("Q-Learning", episodes, sq);
@@ -399,6 +457,7 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     store.recordRun("Monte-Carlo", episodes, sm);
     store.recordRun("Basic-Strategy", 0, sb);
     store.recordRun("Card-Counter", 0, scount);
+    }
 
     if (!jsonMode) {
         std::cout << "\nedge/hand = avg units won per hand (closer to 0 is better; "
@@ -407,18 +466,20 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
                      "matches textbook basic strategy.\n"
                      "The Card-Counter varies its bet 1x-12x with the true count, so "
                      "its bankroll reflects the\ncard-counting edge -- not a flat 1-unit game.\n";
-        std::cout << "Results appended to stats.csv"
-                  << (StatsStore::sqlEnabled() ? " and blackjack.db (SQLite)." : ".")
-                  << "\n";
+        if (persist) {
+            std::cout << "Results appended to stats.csv"
+                      << (StatsStore::sqlEnabled() ? " and blackjack.db (SQLite)." : ".")
+                      << "\n";
+        }
     }
     return 0;
 }
 
 int cmdTrain(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
     const std::string which = args.size() > 1 ? args[1] : "q";
-    const long episodes = argLong(args, "--episodes", 500000);
+    const long episodes = argCount(args, "--episodes", 500000);
     const std::string out = argStr(args, "--out", "");
-    const long hands = argLong(args, "--hands", 100000);
+    const long hands = argCount(args, "--hands", 100000);
     const bool jsonMode = hasFlag(args, "--json");
     const long progressEvery = parseProgressEvery(args, episodes);
 
@@ -464,13 +525,13 @@ int cmdTrain(const std::vector<std::string>& args, const Rules& rules, unsigned 
     }
     if (hasFlag(args, "--chart") && !jsonMode) std::cout << "\n" << strategyChart(*agent);
 
-    StatsStore(".").recordRun(agent->name(), episodes, s);
+    if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(agent->name(), episodes, s);
     return 0;
 }
 
 int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
     const std::string which = args.size() > 1 ? args[1] : "basic";
-    const long hands = argLong(args, "--hands", 200000);
+    const long hands = argCount(args, "--hands", 200000);
     const std::string in = argStr(args, "--in", "");
     const bool jsonMode = hasFlag(args, "--json");
 
@@ -489,7 +550,7 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
             std::cout << counter.name() << ":  " << s.summary()
                       << "  avgBet=" << s.avgBet() << "x\n";
         }
-        StatsStore(".").recordRun(counter.name(), 0, s);
+        if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(counter.name(), 0, s);
         return 0;
     }
 
@@ -518,13 +579,13 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
         }
     }
 
-    StatsStore(".").recordRun(agent->name(), 0, s);
+    if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(agent->name(), 0, s);
     return 0;
 }
 
 int cmdChart(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
     const std::string which = args.size() > 1 ? args[1] : "basic";
-    const long episodes = argLong(args, "--episodes", 1000000);
+    const long episodes = argCount(args, "--episodes", 1000000);
     const std::string in = argStr(args, "--in", "");
     const long progressEvery = parseProgressEvery(args, episodes);
     auto agent = makeAgent(which, in, episodes, rules, seed, progressEvery);
@@ -542,7 +603,7 @@ int cmdChart(const std::vector<std::string>& args, const Rules& rules, unsigned 
 int cmdExportChart(const std::vector<std::string>& args, const Rules& rules,
                    unsigned seed) {
     const std::string which = args.size() > 1 ? args[1] : "basic";
-    const long episodes = argLong(args, "--episodes", 500000);
+    const long episodes = argCount(args, "--episodes", 500000);
     const std::string in = argStr(args, "--in", "");
     const std::string fmtStr = argStr(args, "--format", "txt");
     const std::string out = argStr(args, "--out", "");
@@ -579,7 +640,7 @@ int cmdExportChart(const std::vector<std::string>& args, const Rules& rules,
 }
 
 int cmdWatch(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
-    const long n = argLong(args, "--hands", 5);
+    const long n = argLongInRange(args, "--hands", 5, 1, 100000);
     std::cout << "Training a quick Q-Learning agent to watch...\n";
     QLearningAgent::Config qc; qc.rules = rules; qc.seed = seed;
     QLearningAgent q(qc);
@@ -822,12 +883,13 @@ void usage() {
         "                          --enhc [--obo] | --enhc-obo\n"
         "Reproducibility:          --seed N   (default 2024 for train/eval)\n"
         "Machine-readable:         --json     (train / eval / compare / demo / indices)\n"
+        "No stats.csv/blackjack.db: --no-persist (train / eval / compare)\n"
         "Training feedback:        --progress (every 10%) or --progress-every N\n";
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
+static int runCli(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
 
     if (args.empty()) return interactiveMenu();
@@ -847,10 +909,11 @@ int main(int argc, char** argv) {
     }
     if (cmd == "play")    { BasicStrategyAgent advisor(rules); playInteractive(&advisor, rules, seed); return 0; }
     if (cmd == "compare") {
-        const long episodes = argLong(args, "--episodes", 500000);
+        const long episodes = argCount(args, "--episodes", 500000);
         return cmdCompare(episodes,
-                          argLong(args, "--hands", 200000), rules, seed, jsonMode,
-                          parseProgressEvery(args, episodes));
+                          argCount(args, "--hands", 200000), rules, seed, jsonMode,
+                          parseProgressEvery(args, episodes),
+                          !hasFlag(args, "--no-persist"));
     }
     if (cmd == "train")   return cmdTrain(args, rules, seed);
     if (cmd == "eval")    return cmdEval(args, rules, seed);
@@ -860,8 +923,8 @@ int main(int argc, char** argv) {
     if (cmd == "watch")   return cmdWatch(args, rules, seed);
     if (cmd == "demo")    return cmdDemo(rules, seed, jsonMode);
     if (cmd == "ev") {
-        const int player = static_cast<int>(argLong(args, "--player", 16));
-        const int dealer = static_cast<int>(argLong(args, "--dealer", 10));
+        const int player = static_cast<int>(argLongInRange(args, "--player", 16, 4, 21));
+        const int dealer = static_cast<int>(argLongInRange(args, "--dealer", 10, 2, 11));
         const bool soft = hasFlag(args, "--soft");
         const ActionEV ev = infiniteDeckEV(player, dealer, soft, rules);
         if (jsonMode) {
@@ -915,7 +978,8 @@ int main(int argc, char** argv) {
     if (cmd == "ruin") {
         CountingAgent counter(rules);
         const double bank = argDouble(args, "--bankroll", 200.0);
-        const long hands = argLong(args, "--hands", 20000);
+        if (bank < 1.0) throw std::invalid_argument("--bankroll must be at least 1 unit");
+        const long hands = argCount(args, "--hands", 20000);
         const BankrollPath path = simulateBankroll(counter, bank, hands, rules, seed);
         if (jsonMode) {
             std::cout << std::fixed << std::setprecision(4)
@@ -942,4 +1006,16 @@ int main(int argc, char** argv) {
     std::cout << "Unknown command: " << cmd << "\n\n";
     usage();
     return 1;
+}
+
+int main(int argc, char** argv) {
+    try {
+        return runCli(argc, argv);
+    } catch (const std::invalid_argument& e) {
+        std::cerr << "error: " << e.what() << "\n(run 'blackjack help' for usage)\n";
+        return 2;
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
 }

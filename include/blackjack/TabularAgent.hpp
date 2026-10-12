@@ -28,6 +28,10 @@ public:
 protected:
     using QRow = std::array<double, kActionCount>;
 
+    // Q for surrender in a policy file written before surrender existed. Its
+    // return is a known -0.5; zero would make it beat every losing hit/stand.
+    static constexpr double kLegacySurrenderValue = -0.5;
+
     double qValue(const State& s, Action a) const;
     double maxQ(const State& s, const std::vector<Action>& legal) const;
     // Expected action-value under an ε-greedy policy over `legal`:

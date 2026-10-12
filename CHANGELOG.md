@@ -39,6 +39,42 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   controller through a fake DOM for 600 hint-following rounds, split aces and
   counting bets.
 
+- `scripts/benchmark.py` (Codex): runs `compare` across independent training
+  seeds and writes `manifest.json`, `raw-runs.json`, a Student-t
+  `summary.json`, and `SHA256SUMS`. It now records and passes through the
+  1.8/1.9 split and ENHC rule switches. `benchmarks/README.md` explains it.
+- `compare`, `train`, and `eval` accept `--no-persist`, which the benchmark
+  script already passed but no command understood.
+- `Environment::nextBetTrueCount()`: `evaluateCounting` and the bankroll
+  simulation size the next wager at zero when the cut card has come out,
+  instead of off the count of a shoe about to be reshuffled.
+- `validateRules()`; `Deck` rejects fewer than one deck.
+- Tests (Codex's, adapted to splits and ENHC): action-index layout,
+  rule validation and illegal transitions, next-bet count, H17 basic-strategy
+  cells, Fab Four fall-through, counting with splittable pairs, Double-Q
+  surrender columns, legacy/strict policy loading for both table formats,
+  Monte Carlo surrender sampling, and hole-card counting after a bust or
+  surrender. Tests delete the policy files they write.
+
+### Fixed
+- The counter surrendered 16 vs 9 and 15 vs 10 at every count: below their
+  Fab Four thresholds it fell through to basic strategy, which surrenders
+  those cells. It now hits there.
+- The counter stood or surrendered pairs that basic strategy splits when a
+  hand-total index matched: 8,8 vs 10 stood at TC ≥ 0, 8,8 vs 9 surrendered at
+  TC ≥ −1, 6,6 vs 2 stood at TC ≥ 3. Only pair rows apply to a pair it splits.
+  The browser counting hints follow the same two rules.
+- Loading a pre-surrender policy (v1 single table, 1.7 dual tables) gave
+  surrender a Q of 0.0, so the agent surrendered every losing hand; it now
+  loads at its known −0.5. Policy files with no rows, or with fractional or
+  out-of-range state columns, are rejected instead of loading as empty.
+- `resolveInsurance` throws when no insurance is on offer or the round is
+  over, instead of returning a silent no-op step.
+- The CLI no longer runs on with a guess: unknown agent names (previously
+  trained as Q-learning), policies that fail to load (previously an untrained
+  table under the policy's name), and malformed, negative, or out-of-range
+  numbers now print `error: ...` and exit non-zero. CI checks each case.
+
 ### Changed
 - `-Wpedantic` joins `-Wall -Wextra` in both build systems; the 1.9 sources are
   clean under it with Apple clang.

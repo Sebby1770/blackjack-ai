@@ -240,9 +240,12 @@ The shoe maintains the **Hi-Lo running count** (2–6 → +1, 7–9 → 0, 10–
   10,10 split indices vs 5/6) plus the Fab Four surrenders when late surrender
   is on — e.g. stand on 16 vs 10 at TC ≥ 0, stand on 16 vs 9 at TC ≥ 5. Print
   the table with `blackjack indices` (`--json` for a machine-readable array).
+  Pairs that basic strategy splits (8,8, 6,6 vs 2...) are split rather than
+  stood or surrendered on a hand-total index.
 
 The bet spread is where a counter's edge actually comes from, so this is the only
-agent that ends up ahead of the house.
+agent that ends up ahead of the house — in simulation, under the observer
+assumptions listed in [`docs/DESIGN.md`](docs/DESIGN.md#card-counting).
 
 ### Basic strategy (benchmark)
 
@@ -366,6 +369,18 @@ head-to-heads are fair).
 # a.policy and b.policy will match
 ```
 
+Bad input fails loudly instead of running with a guess: an unknown agent name,
+a policy file that is missing, empty, or malformed, a non-numeric or
+out-of-range count (`--hands -1`, `--hands 12abc`, `--decks 0`), or an
+impossible rule (`--penetration 1`) prints `error: ...` and exits non-zero.
+`--no-persist` skips the `stats.csv` / `blackjack.db` append for `train`,
+`eval`, and `compare`.
+
+For multi-seed, checksummed result sets, `scripts/benchmark.py` runs `compare`
+across independent training seeds and writes a manifest, raw runs, a Student-t
+summary, and `SHA256SUMS` (see [`benchmarks/README.md`](benchmarks/README.md)
+and [`BENCHMARK_PROTOCOL.md`](BENCHMARK_PROTOCOL.md)).
+
 Example interactive hand:
 
 ```
@@ -410,6 +425,8 @@ blackjack-ai/
 ├── src/                    Implementations + main.cpp (CLI)
 ├── tests/                  Dependency-free unit tests (CTest)
 ├── sql/schema.sql          SQLite schema + view
+├── scripts/benchmark.py    Multi-seed benchmark runner (manifest + checksums)
+├── benchmarks/             Published benchmark artefacts (empty until a release)
 ├── docs/                   GitHub Pages lab (index.html, app.js, engine.js, styles.css,
 │                           responsible-play.html, privacy.html) + DESIGN.md notes
 ├── CMakeLists.txt          Primary build

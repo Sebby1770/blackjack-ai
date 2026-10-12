@@ -166,7 +166,8 @@ traditional ENHC versus OBO double liability separately.
 
 ## Card counting
 
-`CountingAgent` is the one agent that ends up ahead of the house. The shoe
+`CountingAgent` is the one agent that ends up ahead of the house in
+simulation, under the modelled rules and observer assumptions below. The shoe
 (`Deck`) keeps a Hi-Lo **running count** of every card dealt since the last
 shuffle; `Environment` exposes it and the derived **true count** (running ÷ decks
 remaining). The agent then does two things:
@@ -176,15 +177,32 @@ remaining). The agent then does two things:
   1×→12×. This is where essentially all of a counter's edge comes from.
 - **Index deviations.** The full "Illustrious 18" rows expressible by the
   engine, including 10,10 split deviations versus 5/6, plus the Fab Four
-  surrender rows. Insurance is handled separately at TC ≥ +3.
+  surrender rows. Insurance is handled separately at TC ≥ +3. A Fab Four row
+  decides both sides of its index: below the threshold the agent does not
+  surrender, even where basic strategy would (16 vs 9 below −1, 15 vs 10
+  below 0). A pair that basic strategy splits is played as a pair, so only the
+  10,10 rows apply to it; the hand-total rows (16 vs 10, 16 vs 9, 12 vs 2...)
+  are for totals that are not being split.
 
 Because counting needs information beyond a single hand (the shoe's count), it is
 driven by `evaluateCounting`, which reads the true count *before* each deal to
-size the bet, rather than the count-blind `evaluate`.
+size the bet, rather than the count-blind `evaluate`. That pre-deal count comes
+from `Environment::nextBetTrueCount()`, which is zero when the cut card has come
+out: the next round is dealt from a fresh shoe, so a bet sized off the old
+shoe's count would be wagering on cards that are about to be reshuffled.
 
 In a US game the dealer's hole card is deliberately hidden from the running
 count until reveal. In ENHC no second card exists yet; it is dealt and counted
-only after player action. The count is an evaluator-side feature rather than
+only after player action.
+
+Observer assumptions (state them beside any counting result, per
+`BENCHMARK_PROTOCOL.md`): the counter sees only its own box and the dealer's
+cards; the US hole card is turned over and counted at the end of every round,
+including after the player busts or surrenders; under ENHC the dealer's second
+card is drawn after a full bust only when insurance or OBO liability needs it;
+the simulated counter keeps its seat while it sits out at TC ≤ −1 ("wonging"
+with no table-hopping cost); and there are no table limits, shuffle-up
+countermeasures, or player errors. The count is an evaluator-side feature rather than
 part of the compact tabular state, so learned agents remain reproducible while
 the counting agent can still size bets and apply indices.
 

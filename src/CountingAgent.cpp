@@ -115,12 +115,22 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
         !(enhc_ && s.dealerUpValue >= 10);
     const bool canSplit     = has(Action::Split);
 
+    // A pair that basic strategy splits is played as a pair: only the pair
+    // rows (10,10 vs 5/6) apply to it. The hand-total rows describe totals
+    // that are not being split -- "16 vs 10 stand" or "16 vs 9 surrender"
+    // must not talk an 8,8 out of its split, nor "12 vs 2 stand" a 6,6.
+    const bool playAsPair = canSplit && s.pairValue != 0 &&
+                            basic_.act(s, legal) == Action::Split;
+
+    auto sameCell = [&](const IndexPlay& p) {
+        return p.playerTotal == s.playerTotal && p.dealerUp == s.dealerUpValue &&
+               p.soft == s.usableAce &&
+               (p.pairValue == 0 || p.pairValue == s.pairValue) &&
+               !(playAsPair && p.pairValue == 0);
+    };
+
     auto applies = [&](const IndexPlay& p) {
-        if (p.playerTotal != s.playerTotal || p.dealerUp != s.dealerUpValue ||
-            p.soft != s.usableAce ||
-            (p.pairValue != 0 && p.pairValue != s.pairValue)) {
-            return false;
-        }
+        if (!sameCell(p)) return false;
         if (p.action == Action::Double && !canDouble) return false;
         if (p.action == Action::Surrender && !canSurrender) return false;
         if (p.action == Action::Split && !canSplit) return false;
@@ -145,6 +155,20 @@ Action CountingAgent::decide(const State& s, const std::vector<Action>& legal,
         for (const auto& p : plays) {
             if (p.action != want) continue;
             if (applies(p)) return p.action;
+        }
+    }
+
+    // A Fab Four row decides both sides of its index. Below the threshold the
+    // play is "do not surrender", so basic strategy must not surrender either:
+    // 16 vs 9 below -1 and 15 vs 10 below 0 are basic-strategy surrenders that
+    // would otherwise fire at every count. Decide again without surrender.
+    if (canSurrender) {
+        for (const auto& p : plays) {
+            if (p.action != Action::Surrender || !sameCell(p)) continue;
+            std::vector<Action> noSurrender;
+            for (Action a : legal)
+                if (a != Action::Surrender) noSurrender.push_back(a);
+            return basic_.act(s, noSurrender);
         }
     }
 

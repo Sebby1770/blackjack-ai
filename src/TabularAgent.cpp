@@ -11,10 +11,23 @@
 
 namespace blackjack {
 
+namespace {
+// State columns are small integers; reject anything else ("16.5", inf, 1e300)
+// before it is converted to int.
+bool integralColumns(const std::vector<double>& values, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!std::isfinite(values[i]) || std::floor(values[i]) != values[i] ||
+            std::fabs(values[i]) > 1000.0)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
 double TabularAgent::qValue(const State& s, Action a) const {
     auto it = q_.find(s);
     if (it == q_.end()) return 0.0;                // unseen states default to 0
-    return it->second[static_cast<int>(a)];
+    return it->second[actionIndex(a)];
 }
 
 double TabularAgent::maxQ(const State& s, const std::vector<Action>& legal) const {
@@ -113,6 +126,7 @@ bool TabularAgent::load(const std::string& path) {
     std::ifstream f(path);
     if (!f) return false;
     std::unordered_map<State, QRow, StateHash> loaded;
+    bool sawRow = false;
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -127,6 +141,11 @@ bool TabularAgent::load(const std::string& path) {
             values.size() != 10 && values.size() != 13)
             return false;
 
+        const bool v4 = values.size() == 13;
+        const bool v3 = values.size() == 10;
+        const std::size_t qOffset = v4 ? 8 : (v3 ? 5 : 4);
+        if (!integralColumns(values, qOffset)) return false;
+
         State s;
         s.playerTotal = static_cast<int>(values[0]);
         s.dealerUpValue = static_cast<int>(values[1]);
@@ -134,9 +153,6 @@ bool TabularAgent::load(const std::string& path) {
         const int cd = static_cast<int>(values[3]);
         s.usableAce = ua != 0;
         s.canDouble = cd != 0;
-        const bool v4 = values.size() == 13;
-        const bool v3 = values.size() == 10;
-        const std::size_t qOffset = v4 ? 8 : (v3 ? 5 : 4);
         if (v3 || v4) s.pairValue = static_cast<int>(values[4]);
         int fromSplit = 0;
         if (v4) {
@@ -161,10 +177,15 @@ bool TabularAgent::load(const std::string& path) {
             if (!std::isfinite(values[i])) return false;
             row[i - qOffset] = values[i];
         }
+        // A v1 row predates surrender; leave the action at its known terminal
+        // value rather than 0, which would outrank every losing hit/stand.
+        if (values.size() == 7) row[actionIndex(Action::Surrender)] = kLegacySurrenderValue;
         if (!loaded.emplace(s, row).second) return false;
+        sawRow = true;
     }
-    if (f.bad()) return false;
-    q_.swap(loaded);
+    // A file with no rows is a truncated or wrong file, not an empty policy.
+    if (f.bad() || !sawRow) return false;
+    q_.swap(loaded); // all-or-nothing: a bad file never replaces a live policy
     return true;
 }
 

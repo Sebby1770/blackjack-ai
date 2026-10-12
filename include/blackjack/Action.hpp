@@ -15,6 +15,17 @@ enum class Action {
 
 constexpr std::size_t kActionCount = 5;
 
+// Every action-indexed table (Q rows, visit counts, persisted columns) is
+// sized by kActionCount and indexed through actionIndex, so adding an action
+// grows them together instead of leaving a short array behind.
+constexpr std::size_t actionIndex(Action a) noexcept {
+    return static_cast<std::size_t>(a);
+}
+
+constexpr bool isValidAction(Action a) noexcept {
+    return actionIndex(a) < kActionCount;
+}
+
 inline const char* toString(Action a) {
     switch (a) {
         case Action::Stand:     return "Stand";

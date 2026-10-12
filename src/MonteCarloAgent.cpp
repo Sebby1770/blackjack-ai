@@ -66,7 +66,7 @@ void MonteCarloAgent::train(long episodes) {
             }
             if (!firstVisit) continue;
 
-            const int ai = static_cast<int>(trajectory[i].a);
+            const std::size_t ai = actionIndex(trajectory[i].a);
             const long n = ++counts[trajectory[i].s][ai];
             double& cell = q_[trajectory[i].s][ai];
             cell += (returns[i] - cell) / static_cast<double>(n);

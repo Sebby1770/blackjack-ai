@@ -77,6 +77,15 @@ jobs:
             fi
           }
           expect_failure ./build/blackjack not-a-command
+          expect_failure ./build/blackjack eval not-an-agent --hands 1
+          expect_failure ./build/blackjack eval q --in build/missing.policy --hands 1
+          printf '# no rows\n' > build/empty.policy
+          expect_failure ./build/blackjack eval q --in build/empty.policy --hands 1
+          expect_failure ./build/blackjack eval basic --hands -1
+          expect_failure ./build/blackjack eval basic --hands 12abc
+          expect_failure ./build/blackjack eval basic --decks 0
+          expect_failure ./build/blackjack eval basic --penetration 1
+          expect_failure ./build/blackjack eval basic --max-split-hands 0
           expect_failure ./build/blackjack export-chart basic --format invalid
 
       - name: Verify CSV and SQLite persistence
@@ -102,6 +111,16 @@ jobs:
               ).fetchone()
           assert row == ("Basic-Strategy", 100), row
           PY
+
+      - name: Benchmark script smoke test
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build/bench-cwd
+          cd build/bench-cwd
+          python3 ../../scripts/benchmark.py --binary ../blackjack --out ../bench-smoke \
+            --runs 2 --episodes 2000 --hands 2000 --seed 7 --obo
+          (cd ../bench-smoke && sha256sum -c SHA256SUMS)
+          test ! -e stats.csv   # compare --no-persist
 
       - name: Install smoke test
         shell: bash

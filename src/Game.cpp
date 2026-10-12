@@ -32,8 +32,9 @@ Stats evaluateCounting(const CountingAgent& agent, long hands, const Rules& rule
     Stats stats;
     for (long i = 0; i < hands; ++i) {
         // The bet is placed before the deal, off the count carried over from
-        // earlier hands in the shoe.
-        const double betTc = env.trueCount();
+        // earlier hands in the shoe -- or zero when the cut card has come out
+        // and this round will be dealt from a fresh shoe.
+        const double betTc = env.nextBetTrueCount();
         const double bet   = agent.sitOut(betTc) ? 0.0 : agent.betUnits(betTc);
 
         Environment::Step step = env.reset(true);

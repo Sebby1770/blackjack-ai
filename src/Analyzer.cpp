@@ -196,7 +196,7 @@ BankrollPath simulateBankroll(const CountingAgent& agent, double bankroll,
             path.ruinedAt = i;
             break;
         }
-        const double tc = env.trueCount();
+        const double tc = env.nextBetTrueCount();
         double unit = agent.sitOut(tc) ? 0.0 : agent.betUnits(tc);
         if (unit > bankroll) unit = std::floor(bankroll);
         if (unit > 0.0 && unit < 1.0) unit = 1.0;
