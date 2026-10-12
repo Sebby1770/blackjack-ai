@@ -644,32 +644,33 @@ static void testBasicStrategyFullChart() {
     CHECK(bs.act(State{17, 4, true, false}, noDbl) == Action::Hit);
 }
 
-// Hard 11 against a dealer ace is the one cell where the peek rule, the
-// liability rule and the soft-17 rule all meet. US peek hits under S17 and
-// doubles under H17; ENHC with all bets lost hits under both; OBO refunds the
-// extra unit, so it plays exactly as US peek for the same soft-17 rule. Every
-// other upcard doubles in all six games.
-static void testHard11VersusAceByRules() {
+// Hard 11 is where the peek rule, the liability rule and the soft-17 rule all
+// meet. Against an ace, US peek hits under S17 and doubles under H17; ENHC
+// with all bets lost hits under both; OBO refunds the extra unit, so it plays
+// exactly as US peek for the same soft-17 rule. Against a ten only all-bets
+// ENHC hits. Every other upcard doubles in all six games.
+static void testHard11AcrossRules() {
     struct Case {
         HoleCardRule hole;
         DealerBlackjackRule liability;
         bool h17;
+        Action vsTen;
         Action vsAce;
         const char* label;
     };
     static const Case kCases[] = {
         {HoleCardRule::UsPeek, DealerBlackjackRule::LoseAllBets, false,
-         Action::Hit, "US peek S17"},
+         Action::Double, Action::Hit, "US peek S17"},
         {HoleCardRule::UsPeek, DealerBlackjackRule::LoseAllBets, true,
-         Action::Double, "US peek H17"},
+         Action::Double, Action::Double, "US peek H17"},
         {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::LoseAllBets,
-         false, Action::Hit, "ENHC all-bets S17"},
+         false, Action::Hit, Action::Hit, "ENHC all-bets S17"},
         {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::LoseAllBets,
-         true, Action::Hit, "ENHC all-bets H17"},
+         true, Action::Hit, Action::Hit, "ENHC all-bets H17"},
         {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::OriginalBetsOnly,
-         false, Action::Hit, "ENHC OBO S17"},
+         false, Action::Double, Action::Hit, "ENHC OBO S17"},
         {HoleCardRule::EuropeanNoHoleCard, DealerBlackjackRule::OriginalBetsOnly,
-         true, Action::Double, "ENHC OBO H17"},
+         true, Action::Double, Action::Double, "ENHC OBO H17"},
     };
 
     const std::vector<Action> opening{Action::Stand, Action::Hit, Action::Double,
@@ -682,7 +683,8 @@ static void testHard11VersusAceByRules() {
         r.dealerHitsSoft17 = c.h17;
         const BasicStrategyAgent agent(r);
         for (int up = 2; up <= 11; ++up) {
-            const Action want = (up == 11) ? c.vsAce : Action::Double;
+            const Action want = (up == 11) ? c.vsAce
+                              : (up == 10) ? c.vsTen : Action::Double;
             if (agent.act(State{11, up, false, true}, opening) != want) {
                 std::cerr << "FAIL hard 11 vs "
                           << (up == 11 ? "A" : std::to_string(up)) << " under "
@@ -1075,7 +1077,7 @@ static void testEnhcBasicStrategy() {
         Action::Stand, Action::Hit, Action::Double, Action::Surrender,
         Action::Split};
 
-    CHECK(european.act(State{11, 10, false, true}, legal) == Action::Double);
+    CHECK(european.act(State{11, 10, false, true}, legal) == Action::Hit);
     CHECK(protectedBets.act(State{11, 10, false, true}, legal) == Action::Double);
     CHECK(european.act(State{11, 11, false, true}, legal) == Action::Hit);
     CHECK(protectedBets.act(State{11, 11, false, true}, legal) == Action::Double);
@@ -1091,8 +1093,11 @@ static void testEnhcBasicStrategy() {
     const ActionEV usEv = infiniteDeckEV(11, 10, false, us);
     const ActionEV enhcEv = infiniteDeckEV(11, 10, false, enhc);
     const ActionEV oboEv = infiniteDeckEV(11, 10, false, obo);
+    // ActionEV::hit is one card then stand, so it understates hitting 11 and
+    // cannot settle double-versus-hit; that chart cell was measured by
+    // playing both branches (see BasicStrategyAgent). These check only that
+    // the double is priced with the right liability.
     CHECK(enhcEv.doubleDown < usEv.doubleDown);
-    CHECK(enhcEv.doubleDown > enhcEv.hit);
     CHECK(oboEv.doubleDown > enhcEv.doubleDown);
     CHECK(enhcEv.surrender == enhcEv.stand); // unresolved natural: not legal
 }
@@ -1116,7 +1121,7 @@ int main() {
     testH17VsS17();
     testBasicStrategy();
     testBasicStrategyFullChart();
-    testHard11VersusAceByRules();
+    testHard11AcrossRules();
     testSplitHands();
     testCountingAgent();
     testMonteCarloReturns();

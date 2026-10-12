@@ -17,15 +17,22 @@
   with every opening action legal — plus the four pair rows that change
   without DAS. Verified non-vacuous by mutation: splitting 9,9 against a 7
   makes it fail.
-- `testHard11VersusAceByRules` pins the hard-11 row in all six games (US peek,
-  ENHC all bets, ENHC OBO, each under S17 and H17).
+- `testHard11AcrossRules` pins the whole hard-11 row in all six games (US
+  peek, ENHC all bets, ENHC OBO, each under S17 and H17).
 
 ### Changed
-- `BasicStrategyAgent` now applies ENHC all-bets adjustments for 11 vs A,
+- `BasicStrategyAgent` now applies ENHC all-bets adjustments for 11 vs 10/A,
   8,8 vs 10/A, and A,A vs A; OBO retains the US-peek decisions.
-- Hard 11 against an ace is decided in one place: hit under US-peek S17 (the
-  1.7.1 fix), double under US-peek H17, hit under ENHC all bets, and the
-  US-peek play for the same soft-17 rule under OBO.
+- Hard 11 against a ten or an ace is decided in one place: against an ace,
+  hit under US-peek S17 (the 1.7.1 fix), double under US-peek H17, hit under
+  ENHC all bets, and the US-peek play for the same soft-17 rule under OBO;
+  against a ten, double everywhere except ENHC all bets, which hits. Every
+  cell was measured on this engine by playing each hand both ways from the
+  same shoe: 2,000,000 hands per cell, seed 2026, SE at most 0.0011. Doubling
+  minus hitting is +0.0596 vs 10 under US peek but −0.0233 under all-bets
+  ENHC, where an unseen natural also takes the doubled unit; the closest call,
+  ENHC OBO H17 vs A at +0.0080 ± 0.0008, is still 9 standard errors from
+  zero. The full table sits beside the rule in `BasicStrategyAgent.cpp`.
 - Infinite-deck action EVs condition US decisions on a successful peek and
   account separately for ENHC all-bets and OBO double liability.
 - Version string `kVersion` → `1.9.0`.

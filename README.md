@@ -248,7 +248,7 @@ agent that ends up ahead of the house.
 `BasicStrategyAgent` encodes the textbook hard/soft/double table. It learns
 nothing — it exists to measure how close the learners get to expert play. It is
 rules-aware: traditional ENHC uses the conservative no-hole-card decisions for
-11 vs A, 8,8 vs 10/A, and A,A vs A, while OBO retains US-peek strategy
+11 vs 10/A, 8,8 vs 10/A, and A,A vs A, while OBO retains US-peek strategy
 because the additional wagers are protected.
 
 ---
@@ -326,7 +326,8 @@ Run with no arguments for an interactive menu. Or drive it from the command line
 ./blackjack eval basic --hands 500000 --enhc-obo      # ENHC: added bets protected
 ./blackjack ev --player 11 --dealer 10 --enhc --json  # rule-aware action EVs
 
-# Infinite-deck action values and a counting bankroll path:
+# Infinite-deck action values and a counting bankroll path. "hit" is one card
+# then stand, so it undervalues hitting a low total such as hard 11:
 ./blackjack ev --player 16 --dealer 10
 ./blackjack ev --player 18 --dealer 6 --soft --json
 ./blackjack ruin --bankroll 200 --hands 20000 --seed 7

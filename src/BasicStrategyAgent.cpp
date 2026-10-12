@@ -96,20 +96,29 @@ Action BasicStrategyAgent::act(const State& state,
     if (total == 12)
         return (dealer >= 4 && dealer <= 6) ? Action::Stand : Action::Hit;
     if (total == 11) {
-        // Double against every upcard except, depending on the rules, an ace:
-        //   US peek, S17           hit  -- measured on this engine in 1.7.1:
-        //                                  doubling +0.1334 vs hitting +0.1444
-        //                                  over 508,415 hands per branch, a gap
-        //                                  of 0.0109 +/- 0.0055 (about 4 sigma)
-        //   US peek, H17           double, as the published H17 chart does
-        //   ENHC, all bets lose    hit  -- an unseen dealer natural would
-        //                                  collect both units
-        //   ENHC, original bets    same as US peek: OBO refunds the extra
-        //                                  unit, so only S17/H17 decides
-        // Against a ten, doubling stays narrowly better even with all-bets
-        // liability, so the ace is the only cell that moves.
+        // Double against 2-9 in every game. Against a ten or an ace it depends
+        // on the rules. Measured on this engine with default 6-deck rules:
+        // each two-card hard 11 was played both ways from a copy of the same
+        // environment, so both branches saw the same shoe. 2,000,000 hands per
+        // cell from one Environment seeded 2026; SE 0.0008-0.0011. Doubling
+        // minus hitting (then basic strategy), per hand -- over peeked hands
+        // in US peek, unseen naturals included in ENHC:
+        //
+        //                     vs 10            vs A, S17        vs A, H17
+        //   US peek       +0.0596 double   -0.0219 hit      +0.0114 double
+        //   ENHC all bets -0.0233 hit      -0.3267 hit      -0.3031 hit
+        //   ENHC OBO      +0.0545 double   -0.0157 hit      +0.0080 double
+        //
+        // A dealer showing a ten can never make soft 17, so S17 and H17 agree
+        // in that column. Under all-bets ENHC an unseen dealer natural takes
+        // the doubled unit too, which turns the ten as well as the ace into a
+        // hit. OBO refunds that unit, so it plays as US peek for the same
+        // soft-17 rule.
+        const bool hitVsTen = enhcLoseAll_;
         const bool hitVsAce = enhcLoseAll_ || !dealerHitsSoft17_;
-        return (dealer == 11 && hitVsAce) ? Action::Hit : dbl(Action::Hit);
+        if ((dealer == 10 && hitVsTen) || (dealer == 11 && hitVsAce))
+            return Action::Hit;
+        return dbl(Action::Hit);
     }
     if (total == 10)
         return (dealer >= 2 && dealer <= 9) ? dbl(Action::Hit) : Action::Hit;

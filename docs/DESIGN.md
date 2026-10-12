@@ -159,7 +159,7 @@ held provisionally until any delayed natural is resolved, then either returned
 under OBO or charged once.
 
 The rules-aware basic agent suppresses the affected wager-increasing ENHC plays
-against an unresolved ten/ace (with 11-vs-10 and A,A-vs-10 exceptions). OBO keeps
+against an unresolved ten/ace (with an A,A-vs-10 exception). OBO keeps
 the US-peek action strategy because extra wagers are protected. The infinite-
 deck EV helper also conditions US decisions on a successful peek and prices
 traditional ENHC versus OBO double liability separately.

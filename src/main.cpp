@@ -877,7 +877,7 @@ int main(int argc, char** argv) {
                       << "Infinite-deck EV  player " << player
                       << (soft ? " (soft)" : "") << " vs " << dealer << "\n"
                       << "  stand      " << ev.stand << "\n"
-                      << "  hit        " << ev.hit << "\n"
+                      << "  hit once   " << ev.hit << "\n"
                       << "  double     " << ev.doubleDown << "\n"
                       << "  surrender  " << ev.surrender << "\n";
         }
