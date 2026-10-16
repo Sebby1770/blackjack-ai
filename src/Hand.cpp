@@ -28,7 +28,7 @@ bool Hand::isBlackjack() const {
     return cards_.size() == 2 && value() == 21;
 }
 
-std::string Hand::toString(bool hideFirst) const {
+std::string Hand::toString(bool hideFirst, bool canBeNatural) const {
     std::string out;
     for (std::size_t i = 0; i < cards_.size(); ++i) {
         if (i) out += " ";
@@ -38,7 +38,7 @@ std::string Hand::toString(bool hideFirst) const {
         out += " (";
         if (isSoft()) out += "soft ";
         out += std::to_string(value());
-        if (isBlackjack())  out += ", blackjack";
+        if (canBeNatural && isBlackjack()) out += ", blackjack";
         else if (isBust())  out += ", bust";
         out += ")";
     }

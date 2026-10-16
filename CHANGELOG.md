@@ -56,6 +56,14 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   surrender. Tests delete the policy files they write.
 
 ### Fixed
+- A shoe that runs dry mid-round is rebuilt without the cards still on the
+  table. `Deck::deal()` used to rebuild the whole shoe, so one-deck games could
+  deal a physical card twice in one round (3 in 500,000 rounds at the default
+  80% penetration, 5,292 at `--penetration 0`). A hidden hole card from the
+  retired shoe no longer adds to the new shoe's running count when it turns
+  over. A test checks 200,000 one-deck rounds at penetration 0 and 0.20.
+- `watch` and `play` no longer print a split A+10 as "(soft 21, blackjack)":
+  a two-card 21 after a split is a plain soft 21 and pays 1:1.
 - The counter surrendered 16 vs 9 and 15 vs 10 at every count: below their
   Fab Four thresholds it fell through to basic strategy, which surrenders
   those cells. It now hits there.

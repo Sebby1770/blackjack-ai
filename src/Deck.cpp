@@ -40,6 +40,19 @@ void Deck::shuffle() {
     runningCount_ = 0;                             // a fresh shoe has a neutral count
 }
 
+void Deck::shuffleExcluding(const std::vector<Card>& inPlay) {
+    build();
+    for (const Card& held : inPlay) {
+        const auto it = std::find_if(cards_.begin(), cards_.end(), [&](const Card& c) {
+            return c.rank() == held.rank() && c.suit() == held.suit();
+        });
+        if (it != cards_.end()) cards_.erase(it);
+    }
+    std::shuffle(cards_.begin(), cards_.end(), rng_);
+    position_ = 0;
+    runningCount_ = 0;
+}
+
 Card Deck::deal(bool counted) {
     if (position_ >= cards_.size()) {
         shuffle();                                 // ran out -- reshuffle and continue

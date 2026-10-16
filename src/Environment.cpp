@@ -23,7 +23,21 @@ double Environment::trueCount() const {
 }
 
 bool Environment::shuffleBeforeNextRound() const {
-    return deck_.remaining() < rules_.penetration * deck_.size();
+    // Measured against the full shoe, so a shoe rebuilt mid-round around the
+    // cards in play keeps the same cut-card position.
+    return deck_.remaining() < rules_.penetration * deck_.fullSize();
+}
+
+Card Environment::draw(bool counted) {
+    if (deck_.remaining() == 0) {
+        std::vector<Card> inPlay = dealer_.cards();
+        for (const PlayerHand& hand : hands_)
+            inPlay.insert(inPlay.end(), hand.cards.cards().begin(),
+                          hand.cards.cards().end());
+        deck_.shuffleExcluding(inPlay);
+        if (holeHidden_) holeFromRetiredShoe_ = true;
+    }
+    return deck_.deal(counted);
 }
 
 double Environment::nextBetTrueCount() const {
@@ -122,6 +136,7 @@ Environment::Step Environment::reset(bool offerInsurance) {
     dealer_.clear();
     done_ = false;
     holeHidden_ = false;
+    holeFromRetiredShoe_ = false;
     insuranceOffered_ = false;
     insuranceTaken_ = false;
     insurancePnl_ = 0.0;
@@ -130,11 +145,11 @@ Environment::Step Environment::reset(bool offerInsurance) {
     // US order: player, dealer up, player, dealer hole. ENHC stops after the
     // third card; player hits/splits/doubles consume cards before the dealer's
     // second card is dealt at settlement.
-    hands_[0].cards.add(deck_.deal(true));
-    dealer_.add(deck_.deal(true));
-    hands_[0].cards.add(deck_.deal(true));
+    hands_[0].cards.add(draw(true));
+    dealer_.add(draw(true));
+    hands_[0].cards.add(draw(true));
     if (!usesEuropeanNoHoleCard()) {
-        dealer_.add(deck_.deal(false));
+        dealer_.add(draw(false));
         holeHidden_ = true;
     }
 
@@ -244,11 +259,12 @@ Environment::Step Environment::resolveInsurance(bool take) {
 
 void Environment::revealHole() {
     if (usesEuropeanNoHoleCard() && dealer_.cards().size() == 1) {
-        dealer_.add(deck_.deal(true));
+        dealer_.add(draw(true));
         return;
     }
     if (!holeHidden_) return;
-    if (dealer_.cards().size() >= 2) deck_.count(dealer_.cards()[1]);
+    if (dealer_.cards().size() >= 2 && !holeFromRetiredShoe_)
+        deck_.count(dealer_.cards()[1]);
     holeHidden_ = false;
 }
 
@@ -264,7 +280,7 @@ Environment::Step Environment::advanceOrSettle(double immediateReward) {
         // The second card is dealt only when this hand reaches the active box;
         // cards from future split hands are not exposed early.
         if (hands_[next].cards.size() == 1)
-            hands_[next].cards.add(deck_.deal(true));
+            hands_[next].cards.add(draw(true));
         if (splitAceLocked() && !canSplitNow()) {
             hands_[next].finished = true;
             continue;
@@ -348,7 +364,7 @@ Environment::Step Environment::step(Action action) {
         hands_[currentHand_] = left;
         hands_.insert(hands_.begin() + static_cast<std::ptrdiff_t>(currentHand_ + 1),
                       right);
-        hands_[currentHand_].cards.add(deck_.deal(true));
+        hands_[currentHand_].cards.add(draw(true));
         if (splitAceLocked() && !canSplitNow()) {
             hands_[currentHand_].finished = true;
             return advanceOrSettle();
@@ -357,7 +373,7 @@ Environment::Step Environment::step(Action action) {
     }
 
     if (action == Action::Hit) {
-        hand.cards.add(deck_.deal(true));
+        hand.cards.add(draw(true));
         if (hand.cards.isBust()) {
             hand.finished = true;
             double bustLoss = -hand.wager;
@@ -376,7 +392,7 @@ Environment::Step Environment::step(Action action) {
     if (action == Action::Double) {
         hand.doubled = true;
         hand.wager *= 2.0;
-        hand.cards.add(deck_.deal(true));
+        hand.cards.add(draw(true));
         hand.finished = true;
         if (!hand.cards.isBust()) return advanceOrSettle();
 
@@ -417,7 +433,7 @@ double Environment::playOutDealer() {
 
     while (dealer_.value() < 17 ||
            (rules_.dealerHitsSoft17 && dealer_.value() == 17 && dealer_.isSoft())) {
-        dealer_.add(deck_.deal(true));
+        dealer_.add(draw(true));
     }
 
     const int dealerTotal = dealer_.value();

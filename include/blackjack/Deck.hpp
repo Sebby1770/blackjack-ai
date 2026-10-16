@@ -16,13 +16,21 @@ public:
     explicit Deck(int numDecks = 6, unsigned seed = std::random_device{}());
 
     void shuffle();                   // rebuild the full shoe and randomise it
-    // Draw the next card (auto-reshuffles if empty). Pass counted=false for a
-    // face-down hole card; call count() when that card is turned up.
+    // Rebuild the shoe minus one physical copy of each card in `inPlay`, then
+    // randomise it with a neutral count. Used when the shoe runs dry in the
+    // middle of a round: the cards on the table stay on the table.
+    void shuffleExcluding(const std::vector<Card>& inPlay);
+    // Draw the next card (auto-reshuffles the full shoe if empty; Environment
+    // reshuffles around the cards in play before that can happen). Pass
+    // counted=false for a face-down hole card; call count() when it turns up.
     Card deal(bool counted = true);
     void count(const Card& c);        // apply Hi-Lo to a previously uncounted card
 
     std::size_t remaining() const { return cards_.size() - position_; }
+    // Cards in the current shoe: numDecks * 52, less any cards held back by
+    // shuffleExcluding() until the next full shuffle.
     std::size_t size() const { return cards_.size(); }
+    std::size_t fullSize() const { return static_cast<std::size_t>(numDecks_) * 52; }
 
     // Hi-Lo running count of the *seen* cards since the last shuffle.
     int runningCount() const { return runningCount_; }

@@ -31,7 +31,9 @@ public:
 
     // e.g. "A♠ 7♥ (soft 18)". When `hideFirst` is set the first card is shown
     // as "??" and the total is suppressed (used for the dealer's hole card).
-    std::string toString(bool hideFirst = false) const;
+    // Pass canBeNatural=false for a split hand: two cards to 21 there is a
+    // plain soft 21, never a blackjack.
+    std::string toString(bool hideFirst = false, bool canBeNatural = true) const;
 
 private:
     // Returns {best total, usableAce}.

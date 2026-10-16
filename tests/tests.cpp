@@ -1484,6 +1484,72 @@ static void testPolicyPersistenceCompatibilityAndStrictness() {
     std::remove(badPath.c_str());
 }
 
+// Every physical card in a round is unique, even when the shoe runs dry mid-
+// round. Before 2.0 Deck::deal() rebuilt the full shoe, so cards still on the
+// table could be dealt a second time (5,292 rounds in 500k at penetration 0).
+static bool roundHasDuplicateCard(const Environment& env) {
+    std::vector<int> seen;
+    auto add = [&](const Hand& hand) {
+        for (const Card& c : hand.cards())
+            seen.push_back(static_cast<int>(c.rank()) * 4 + static_cast<int>(c.suit()));
+    };
+    for (std::size_t h = 0; h < env.playerHandCount(); ++h) add(env.playerHand(h));
+    add(env.dealer());
+    std::sort(seen.begin(), seen.end());
+    return std::adjacent_find(seen.begin(), seen.end()) != seen.end();
+}
+
+static void testMidRoundReshuffleNoDuplicates() {
+    for (double penetration : {0.0, 0.20}) {
+        Rules r;
+        r.numDecks = 1;
+        r.penetration = penetration;
+        BasicStrategyAgent basic(r);
+        Environment env(r, 99);
+        long duplicates = 0;
+        for (long round = 0; round < 200000; ++round) {
+            Environment::Step step = env.reset();
+            while (!step.done) step = env.step(basic.act(step.state, step.legal));
+            if (roundHasDuplicateCard(env)) ++duplicates;
+        }
+        CHECK(duplicates == 0);
+    }
+
+    // The rebuilt shoe omits exactly the in-play cards and starts a neutral
+    // count, so dealing it out leaves the negated Hi-Lo of the excluded cards.
+    Deck deck(1, 5);
+    const std::vector<Card> inPlay{Card(Rank::Ace, Suit::Spades),
+                                   Card(Rank::Five, Suit::Hearts),
+                                   Card(Rank::King, Suit::Clubs),
+                                   Card(Rank::Two, Suit::Diamonds),
+                                   Card(Rank::Three, Suit::Diamonds)};
+    deck.deal();
+    deck.shuffleExcluding(inPlay);
+    CHECK(deck.size() == 47);
+    CHECK(deck.remaining() == 47);
+    CHECK(deck.runningCount() == 0);
+    bool dealtExcluded = false;
+    for (int i = 0; i < 47; ++i) {
+        const Card c = deck.deal();
+        for (const Card& x : inPlay)
+            if (c.rank() == x.rank() && c.suit() == x.suit()) dealtExcluded = true;
+    }
+    CHECK(!dealtExcluded);
+    CHECK(deck.runningCount() == -1);   // -(−1 +1 −1 +1 +1)
+    deck.shuffle();                     // a normal shuffle restores every card
+    CHECK(deck.size() == 52);
+}
+
+static void testSplitHandNotLabelledBlackjack() {
+    Hand ak;
+    ak.add(Card(Rank::Ace, Suit::Spades));
+    ak.add(Card(Rank::King, Suit::Hearts));
+    CHECK(ak.toString() == "A♠ K♥ (soft 21, blackjack)");
+    // A split ace plus a ten is 21, not a natural.
+    CHECK(ak.toString(false, false) == "A♠ K♥ (soft 21)");
+    CHECK(ak.toString(true, false) == "?? K♥");
+}
+
 int main() {
     testCards();
     testActionIndexing();
@@ -1524,6 +1590,8 @@ int main() {
     testEnhcBasicStrategy();
     testPolicyRoundTrip();
     testPolicyPersistenceCompatibilityAndStrictness();
+    testMidRoundReshuffleNoDuplicates();
+    testSplitHandNotLabelledBlackjack();
 
     if (g_failures == 0) {
         std::cout << "ALL TESTS PASSED\n";

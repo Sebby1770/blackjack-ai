@@ -77,6 +77,10 @@ public:
 
 private:
     bool shuffleBeforeNextRound() const;
+    // Every card leaves the shoe through here. When the shoe runs dry mid-round
+    // it is rebuilt without the cards on the table, so no physical card can be
+    // dealt twice in one round.
+    Card draw(bool counted = true);
     State observe() const;
     std::vector<Action> legalActions() const;
     bool canDoubleNow() const;
@@ -98,6 +102,9 @@ private:
     Hand   dealer_;
     bool   done_ = true;
     bool   holeHidden_ = false;
+    // The hidden US hole card came from a shoe that has since been reshuffled:
+    // revealing it must not touch the new shoe's running count.
+    bool   holeFromRetiredShoe_ = false;
     bool   insuranceOffered_ = false;
     bool   insuranceTaken_ = false;
     double insurancePnl_ = 0.0;

@@ -74,11 +74,15 @@ void watch(const Agent& agent, int hands, const Rules& rules, unsigned seed) {
             std::cout << "   -> " << toString(a) << "\n";
             s = env.step(a);
             roundReward += s.reward;
-            if (!s.done) std::cout << "Player:       " << env.player().toString() << "\n";
+            if (!s.done)
+                std::cout << "Player:       "
+                          << env.player().toString(false, env.playerHandCount() == 1)
+                          << "\n";
         }
+        const bool natural = env.playerHandCount() == 1; // split 21 isn't one
         for (std::size_t h = 0; h < env.playerHandCount(); ++h)
             std::cout << "Player " << (h + 1) << ":      "
-                      << env.playerHand(h).toString() << "  ("
+                      << env.playerHand(h).toString(false, natural) << "  ("
                       << env.playerHandWager(h) << "x)\n";
         std::cout << "Dealer:       " << env.dealer().toString() << "\n";
         const char* r = roundReward > 0.0 ? "WIN" : (roundReward < 0.0 ? "LOSE" : "PUSH");
@@ -170,12 +174,15 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
                 if (!s.done) {
                     std::cout << "Your hand " << (env.currentHandIndex() + 1) << "/"
                               << env.playerHandCount() << ": "
-                              << env.player().toString() << "\n";
+                              << env.player().toString(false,
+                                                       env.playerHandCount() == 1)
+                              << "\n";
                 }
             }
+            const bool natural = env.playerHandCount() == 1; // split 21 isn't one
             for (std::size_t h = 0; h < env.playerHandCount(); ++h)
                 std::cout << "Your hand " << (h + 1) << ":  "
-                          << env.playerHand(h).toString() << "  ("
+                          << env.playerHand(h).toString(false, natural) << "  ("
                           << env.playerHandWager(h) << "x)\n";
             std::cout << "Dealer hand:  " << env.dealer().toString() << "\n";
             bankroll += roundReward;
