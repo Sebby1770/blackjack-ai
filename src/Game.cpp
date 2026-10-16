@@ -130,7 +130,8 @@ void playInteractive(const Agent* advisor, const Rules& rules, unsigned seed) {
     std::cout << "\nInteractive Blackjack -- commands: [h]it  [s]tand  [d]ouble  "
                  "s[p]lit  [r] surrender  [q]uit\n"
                  "Dealer " << (rules.dealerHitsSoft17 ? "hits" : "stands on")
-              << " soft 17. Blackjack pays " << rules.blackjackPayout << ":1.\n";
+              << " soft 17. Blackjack pays " << payoutLabel(rules.blackjackPayout)
+              << ".\n";
     std::cout << (rules.holeCardRule == HoleCardRule::UsPeek
                       ? "Dealer uses US peek.\n"
                       : (rules.dealerBlackjackRule ==

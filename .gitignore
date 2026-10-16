@@ -12,6 +12,7 @@ __pycache__/
 # Generated data / artefacts
 *.db
 stats.csv
+stats.v1*.csv
 *.policy
 policy.txt
 

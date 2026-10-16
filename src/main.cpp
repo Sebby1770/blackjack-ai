@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <fstream>
@@ -19,6 +20,7 @@
 #include "blackjack/DoubleQLearningAgent.hpp"
 #include "blackjack/ExpectedSarsaAgent.hpp"
 #include "blackjack/Game.hpp"
+#include "blackjack/Json.hpp"
 #include "blackjack/MonteCarloAgent.hpp"
 #include "blackjack/Persistence.hpp"
 #include "blackjack/QLearningAgent.hpp"
@@ -166,7 +168,7 @@ void banner() {
 void rulesLine(const Rules& r) {
     std::cout << "Rules: " << r.numDecks << " decks, dealer "
               << (r.dealerHitsSoft17 ? "H17" : "S17") << ", blackjack pays "
-              << r.blackjackPayout << ":1, double "
+              << payoutLabel(r.blackjackPayout) << ", double "
               << (r.allowDouble ? "allowed" : "off")
               << ", surrender " << (r.allowSurrender ? "late" : "off")
               << ", insurance " << (r.allowInsurance ? "on" : "off")
@@ -185,11 +187,13 @@ void rulesLine(const Rules& r) {
 
 void printHeader() {
     std::cout << "Agent              win%        W /      L /      P"
-                 "        bankroll      edge/hand   avgbet   agree%\n";
+                 "        bankroll   edge/hand    ±95%   ret/wager  avgbet  agree%\n";
     std::cout << "-------------------------------------------------"
-                 "----------------------------------------------------\n";
+                 "--------------------------------------------------------------\n";
 }
 
+// win% is over rounds wagered; edge/hand is per observed round with its 95%
+// half-width; ret/wager is net over total stake (doubles, splits, insurance).
 void printRow(const std::string& agent, const Stats& s, double agree = -1.0) {
     std::cout << std::left << std::setw(16) << agent << std::right << std::fixed
               << std::setw(7) << std::setprecision(2) << (s.winRate() * 100.0) << "%"
@@ -197,57 +201,32 @@ void printRow(const std::string& agent, const Stats& s, double agree = -1.0) {
               << "/" << std::setw(7) << s.pushes
               << "   bank " << std::setw(9) << std::setprecision(1) << s.bankroll
               << "   " << std::setw(8) << std::setprecision(4) << s.edgePerHand()
-              << "   " << std::setw(5) << std::setprecision(2) << s.avgBet() << "x";
+              << "  " << std::setw(6) << (1.96 * s.edgeStderr())
+              << "   " << std::setw(8) << s.returnOnWager()
+              << "   " << std::setw(4) << std::setprecision(2) << s.avgBet() << "x";
     if (agree >= 0.0) {
-        std::cout << "   " << std::setw(6) << std::setprecision(1) << (agree * 100.0) << "%";
+        std::cout << "  " << std::setw(6) << std::setprecision(1) << (agree * 100.0) << "%";
     } else {
-        std::cout << "       n/a";
+        std::cout << "      n/a";
     }
     std::cout << "\n";
 }
 
-// Escape a string for JSON string values.
-std::string jsonEscape(const std::string& s) {
-    std::ostringstream os;
-    for (char c : s) {
-        switch (c) {
-            case '"':  os << "\\\""; break;
-            case '\\': os << "\\\\"; break;
-            case '\n': os << "\\n";  break;
-            case '\r': os << "\\r";  break;
-            case '\t': os << "\\t";  break;
-            default:   os << c;      break;
-        }
-    }
-    return os.str();
+// Opening of every JSON object document: version, command and the rule set
+// the numbers were produced under. Callers append fields and the closing '}'.
+std::string jsonHead(const std::string& command, const Rules& rules) {
+    return "{\"version\":\"" + std::string(kVersion) + "\",\"command\":\"" +
+           command + "\",\"rules\":" + rulesToJson(rules);
 }
 
-// One agent result as a JSON object (no surrounding array).
-std::string statsToJsonObject(const std::string& agent, const Stats& s,
-                              long episodes, double agree = -1.0) {
-    std::ostringstream os;
-    os << std::fixed;
-    os << "{"
-       << "\"agent\":\"" << jsonEscape(agent) << "\","
-       << "\"episodes\":" << episodes << ","
-       << "\"hands\":" << s.hands << ","
-       << "\"wins\":" << s.wins << ","
-       << "\"losses\":" << s.losses << ","
-       << "\"pushes\":" << s.pushes << ","
-       << "\"blackjacks\":" << s.blackjacks << ","
-       << std::setprecision(6)
-       << "\"bankroll\":" << s.bankroll << ","
-       << "\"win_rate\":" << s.winRate() << ","
-       << "\"edge_per_hand\":" << s.edgePerHand() << ","
-       << "\"edge_stderr\":" << s.edgeStderr() << ","
-       << "\"avg_bet\":" << s.avgBet();
-    if (agree >= 0.0) {
-        os << ",\"agreement_vs_basic\":" << agree;
-    } else {
-        os << ",\"agreement_vs_basic\":null";
-    }
-    os << "}";
-    return os.str();
+// Provenance attached to every persisted row and printed under text results.
+RunContext runContext(const Rules& rules, unsigned seed) {
+    return RunContext{kVersion, rulesToJson(rules), seed};
+}
+
+void printProvenance(const Rules& rules, unsigned seed) {
+    std::cout << "  [" << rulesSummary(rules) << " | seed " << seed << " | blackjack "
+              << kVersion << "]\n";
 }
 
 // ----- agent construction ---------------------------------------------------
@@ -348,7 +327,7 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     if (!jsonMode) {
         banner();
         rulesLine(rules);
-        std::cout << "Seed: " << seed << "\n";
+        std::cout << "Seed: " << seed << "  (" << rulesSummary(rules) << ")\n";
         std::cout << "Training learners (" << episodes << " episodes each), then "
                   << "evaluating over " << hands << " hands.\n\n";
     }
@@ -411,9 +390,7 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     const double ab = policyAgreement(basic, basic);
 
     if (jsonMode) {
-        std::cout << "{"
-                  << "\"version\":\"" << kVersion << "\","
-                  << "\"command\":\"compare\","
+        std::cout << jsonHead("compare", rules) << ","
                   << "\"episodes\":" << episodes << ","
                   << "\"hands\":" << hands << ","
                   << "\"seed\":" << seed << ","
@@ -448,20 +425,24 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     }
 
     if (persist) {
-    StatsStore store(".");
-    store.recordRun("Random", 0, sr);
-    store.recordRun("Q-Learning", episodes, sq);
-    store.recordRun("Double-Q-Learning", episodes, sd);
-    store.recordRun("SARSA", episodes, ss);
-    store.recordRun("Expected-SARSA", episodes, se);
-    store.recordRun("Monte-Carlo", episodes, sm);
-    store.recordRun("Basic-Strategy", 0, sb);
-    store.recordRun("Card-Counter", 0, scount);
+        StatsStore store(".");
+        const RunContext ctx = runContext(rules, seed);
+        store.recordRun("Random", 0, sr, ctx);
+        store.recordRun("Q-Learning", episodes, sq, ctx);
+        store.recordRun("Double-Q-Learning", episodes, sd, ctx);
+        store.recordRun("SARSA", episodes, ss, ctx);
+        store.recordRun("Expected-SARSA", episodes, se, ctx);
+        store.recordRun("Monte-Carlo", episodes, sm, ctx);
+        store.recordRun("Basic-Strategy", 0, sb, ctx);
+        store.recordRun("Card-Counter", 0, scount, ctx);
     }
 
     if (!jsonMode) {
-        std::cout << "\nedge/hand = avg units won per hand (closer to 0 is better; "
-                     "positive means the player is ahead).\n"
+        std::cout << "\nedge/hand = avg units won per round observed, ±95% its "
+                     "half-width (closer to 0 is better;\npositive means the player "
+                     "is ahead). win% counts only rounds with money down.\n"
+                     "ret/wager = net over everything staked, doubles, splits and "
+                     "insurance included.\n"
                      "agreement_vs_basic = % of decision states whose greedy action "
                      "matches textbook basic strategy.\n"
                      "The Card-Counter varies its bet 1x-12x with the true count, so "
@@ -475,16 +456,39 @@ int cmdCompare(long episodes, long hands, const Rules& rules, unsigned seed,
     return 0;
 }
 
-int cmdTrain(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
-    const std::string which = args.size() > 1 ? args[1] : "q";
+// Save a trained policy (and Double-Q's dual tables) or fail loudly: a
+// training run that cannot keep its result is an error, not a footnote.
+void savePolicy(Agent& agent, const std::string& out, bool quiet) {
+    auto* tab = dynamic_cast<TabularAgent*>(&agent);
+    if (!tab)
+        throw std::invalid_argument("--out needs a learning agent; " + agent.name() +
+                                    " has no policy table to save");
+    if (!tab->save(out))
+        throw std::runtime_error("could not save policy to '" + out + "'");
+    if (!quiet) std::cout << "Saved policy to " << out << "\n";
+    if (auto* dq = dynamic_cast<DoubleQLearningAgent*>(&agent)) {
+        std::string dual = out;
+        if (dual.size() < 3 || dual.substr(dual.size() - 3) != ".dq") dual += ".dq";
+        if (!dq->saveDual(dual))
+            throw std::runtime_error("could not save policy to '" + dual + "'");
+        if (!quiet) std::cout << "Saved dual-Q tables to " << dual << "\n";
+    }
+}
+
+int cmdTrain(const std::vector<std::string>& args, const std::string& which,
+             const Rules& rules, unsigned seed) {
     const long episodes = argCount(args, "--episodes", 500000);
     const std::string out = argStr(args, "--out", "");
     const long hands = argCount(args, "--hands", 100000);
     const bool jsonMode = hasFlag(args, "--json");
     const long progressEvery = parseProgressEvery(args, episodes);
+    if (!out.empty() && !isLearnedAgent(which))
+        throw std::invalid_argument("--out needs a learning agent (q, dq, sarsa, "
+                                    "esarsa, or mc), not '" + which + "'");
 
     auto agent = makeAgent(which, "", episodes, rules, seed, progressEvery, jsonMode);
     const Stats s = evaluate(*agent, hands, rules, seed + 1000);
+    if (!out.empty()) savePolicy(*agent, out, jsonMode);
 
     double agree = -1.0;
     if (isLearnedAgent(which) || which == "basic") {
@@ -493,44 +497,29 @@ int cmdTrain(const std::vector<std::string>& args, const Rules& rules, unsigned 
     }
 
     if (jsonMode) {
-        std::cout << "{"
-                  << "\"version\":\"" << kVersion << "\","
-                  << "\"command\":\"train\","
+        std::cout << jsonHead("train", rules) << ","
                   << "\"seed\":" << seed << ","
                   << "\"result\":"
                   << statsToJsonObject(agent->name(), s, episodes, agree)
                   << "}\n";
     } else {
         std::cout << agent->name() << ":  " << s.summary() << "\n";
+        printProvenance(rules, seed);
         if (agree >= 0.0) {
             std::cout << std::fixed << std::setprecision(2)
                       << "agreement_vs_basic: " << (agree * 100.0) << "%\n";
         }
     }
 
-    if (!out.empty()) {
-        auto* tab = dynamic_cast<TabularAgent*>(agent.get());
-        if (tab && tab->save(out)) {
-            if (!jsonMode) std::cout << "Saved policy to " << out << "\n";
-            if (auto* dq = dynamic_cast<DoubleQLearningAgent*>(agent.get())) {
-                std::string dual = out;
-                if (dual.size() < 3 || dual.substr(dual.size() - 3) != ".dq")
-                    dual += ".dq";
-                if (dq->saveDual(dual) && !jsonMode)
-                    std::cout << "Saved dual-Q tables to " << dual << "\n";
-            }
-        } else if (!jsonMode) {
-            std::cout << "Could not save policy.\n";
-        }
-    }
     if (hasFlag(args, "--chart") && !jsonMode) std::cout << "\n" << strategyChart(*agent);
 
-    if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(agent->name(), episodes, s);
+    if (!hasFlag(args, "--no-persist"))
+        StatsStore(".").recordRun(agent->name(), episodes, s, runContext(rules, seed));
     return 0;
 }
 
-int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
-    const std::string which = args.size() > 1 ? args[1] : "basic";
+int cmdEval(const std::vector<std::string>& args, const std::string& which,
+            const Rules& rules, unsigned seed) {
     const long hands = argCount(args, "--hands", 200000);
     const std::string in = argStr(args, "--in", "");
     const bool jsonMode = hasFlag(args, "--json");
@@ -539,18 +528,19 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
         CountingAgent counter(rules);
         const Stats s = evaluateCounting(counter, hands, rules, seed);
         if (jsonMode) {
-            std::cout << "{"
-                      << "\"version\":\"" << kVersion << "\","
-                      << "\"command\":\"eval\","
+            std::cout << jsonHead("eval", rules) << ","
                       << "\"seed\":" << seed << ","
                       << "\"result\":"
                       << statsToJsonObject(counter.name(), s, 0)
                       << "}\n";
         } else {
-            std::cout << counter.name() << ":  " << s.summary()
-                      << "  avgBet=" << s.avgBet() << "x\n";
+            std::cout << counter.name() << ":  " << s.summary() << std::fixed
+                      << std::setprecision(2) << "  avgBet=" << s.avgBet()
+                      << "x  avgStake=" << s.avgTotalStake() << "x\n";
+            printProvenance(rules, seed);
         }
-        if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(counter.name(), 0, s);
+        if (!hasFlag(args, "--no-persist"))
+            StatsStore(".").recordRun(counter.name(), 0, s, runContext(rules, seed));
         return 0;
     }
 
@@ -564,27 +554,27 @@ int cmdEval(const std::vector<std::string>& args, const Rules& rules, unsigned s
     }
 
     if (jsonMode) {
-        std::cout << "{"
-                  << "\"version\":\"" << kVersion << "\","
-                  << "\"command\":\"eval\","
+        std::cout << jsonHead("eval", rules) << ","
                   << "\"seed\":" << seed << ","
                   << "\"result\":"
                   << statsToJsonObject(agent->name(), s, 0, agree)
                   << "}\n";
     } else {
         std::cout << agent->name() << ":  " << s.summary() << "\n";
+        printProvenance(rules, seed);
         if (agree >= 0.0) {
             std::cout << std::fixed << std::setprecision(2)
                       << "agreement_vs_basic: " << (agree * 100.0) << "%\n";
         }
     }
 
-    if (!hasFlag(args, "--no-persist")) StatsStore(".").recordRun(agent->name(), 0, s);
+    if (!hasFlag(args, "--no-persist"))
+        StatsStore(".").recordRun(agent->name(), 0, s, runContext(rules, seed));
     return 0;
 }
 
-int cmdChart(const std::vector<std::string>& args, const Rules& rules, unsigned seed) {
-    const std::string which = args.size() > 1 ? args[1] : "basic";
+int cmdChart(const std::vector<std::string>& args, const std::string& which,
+             const Rules& rules, unsigned seed) {
     const long episodes = argCount(args, "--episodes", 1000000);
     const std::string in = argStr(args, "--in", "");
     const long progressEvery = parseProgressEvery(args, episodes);
@@ -600,9 +590,8 @@ int cmdChart(const std::vector<std::string>& args, const Rules& rules, unsigned 
     return 0;
 }
 
-int cmdExportChart(const std::vector<std::string>& args, const Rules& rules,
-                   unsigned seed) {
-    const std::string which = args.size() > 1 ? args[1] : "basic";
+int cmdExportChart(const std::vector<std::string>& args, const std::string& which,
+                   const Rules& rules, unsigned seed) {
     const long episodes = argCount(args, "--episodes", 500000);
     const std::string in = argStr(args, "--in", "");
     const std::string fmtStr = argStr(args, "--format", "txt");
@@ -616,9 +605,8 @@ int cmdExportChart(const std::vector<std::string>& args, const Rules& rules,
     else if (fmtStr == "json") fmt = ChartFormat::Json;
     else if (fmtStr == "txt" || fmtStr == "text") fmt = ChartFormat::Text;
     else {
-        std::cerr << "Unknown format '" << fmtStr
-                  << "' (use md, csv, html, json, or txt).\n";
-        return 1;
+        throw std::invalid_argument("unknown --format '" + fmtStr +
+                                    "' (use md, csv, html, json, or txt)");
     }
 
     auto agent = makeAgent(which, in, episodes, rules, seed, progressEvery);
@@ -628,11 +616,9 @@ int cmdExportChart(const std::vector<std::string>& args, const Rules& rules,
         std::cout << body;
     } else {
         std::ofstream f(out);
-        if (!f) {
-            std::cerr << "Could not write " << out << "\n";
-            return 1;
-        }
         f << body;
+        f.close();
+        if (!f) throw std::runtime_error("could not write chart to '" + out + "'");
         std::cout << "Wrote " << which << " strategy chart (" << fmtStr
                   << ") to " << out << "\n";
     }
@@ -654,7 +640,7 @@ int cmdDemo(const Rules& rules, unsigned seed, bool jsonMode) {
     if (!jsonMode) {
         banner();
         rulesLine(rules);
-        std::cout << "Demo seed: " << seed << "\n";
+        std::cout << "Demo seed: " << seed << "  (" << rulesSummary(rules) << ")\n";
     }
     const long episodes = 80000;
     const long hands    = 30000;
@@ -692,9 +678,7 @@ int cmdDemo(const Rules& rules, unsigned seed, bool jsonMode) {
     const double am = policyAgreement(mc, basic);
 
     if (jsonMode) {
-        std::cout << "{"
-                  << "\"version\":\"" << kVersion << "\","
-                  << "\"command\":\"demo\","
+        std::cout << jsonHead("demo", rules) << ","
                   << "\"episodes\":" << episodes << ","
                   << "\"hands\":" << hands << ","
                   << "\"seed\":" << seed << ","
@@ -882,54 +866,194 @@ void usage() {
         "                          --resplit-aces  --hit-split-aces\n"
         "                          --enhc [--obo] | --enhc-obo\n"
         "Reproducibility:          --seed N   (default 2024 for train/eval)\n"
-        "Machine-readable:         --json     (train / eval / compare / demo / indices)\n"
+        "Machine-readable:         --json     (version / train / eval / compare / demo /\n"
+        "                                      ev / ev-grid / ruin / indices)\n"
         "No stats.csv/blackjack.db: --no-persist (train / eval / compare)\n"
-        "Training feedback:        --progress (every 10%) or --progress-every N\n";
+        "Training feedback:        --progress (every 10%) or --progress-every N\n"
+        "Unknown options, extra arguments and --json where there is no JSON output\n"
+        "are errors (exit 2), never ignored.\n";
 }
 
 } // namespace
+
+// ----- argument validation -------------------------------------------------
+// Every command lists the flags it understands. Anything else -- a typo such
+// as --hand for --hands, a stray word, or --json on a command without JSON
+// output -- is a usage error (exit 2) instead of a run with silent defaults.
+// New flags must be registered here.
+
+struct CommandSpec {
+    std::vector<std::string> names;       // first is canonical
+    std::vector<std::string> valueFlags;  // flags that take a value
+    std::vector<std::string> boolFlags;   // switches
+    std::size_t maxPositionals = 0;       // e.g. the agent name
+    bool json = false;                    // accepts --json
+};
+
+const std::vector<std::string> kRuleValueFlags = {
+    "--decks", "--payout", "--max-split-hands", "--penetration", "--seed"};
+const std::vector<std::string> kRuleBoolFlags = {
+    "--h17", "--no-double", "--no-surrender", "--no-insurance", "--no-split",
+    "--no-das", "--resplit-aces", "--hit-split-aces", "--enhc", "--enhc-obo", "--obo"};
+
+const std::vector<CommandSpec>& commandSpecs() {
+    static const std::vector<CommandSpec> specs = {
+        {{"version", "--version", "-V"}, {}, {}, 0, true},
+        {{"help", "--help", "-h"}, {}, {}, 0, false},
+        {{"play"}, {}, {}, 0, false},
+        {{"compare"}, {"--episodes", "--hands", "--progress-every"},
+         {"--progress", "--no-persist"}, 0, true},
+        {{"train"}, {"--episodes", "--hands", "--out", "--progress-every"},
+         {"--chart", "--progress", "--no-persist"}, 1, true},
+        {{"eval"}, {"--hands", "--in"}, {"--no-persist"}, 1, true},
+        {{"chart"}, {"--episodes", "--in", "--progress-every"}, {"--progress"}, 1, false},
+        {{"export-chart", "export_chart"},
+         {"--episodes", "--in", "--format", "--out", "--progress-every"},
+         {"--progress"}, 1, false},
+        {{"watch"}, {"--hands"}, {}, 0, false},
+        {{"demo"}, {}, {}, 0, true},
+        {{"ev"}, {"--player", "--dealer"}, {"--soft"}, 0, true},
+        {{"ev-grid", "ev_grid"}, {}, {}, 0, true},
+        {{"indices", "index"}, {}, {}, 0, true},
+        {{"ruin"}, {"--bankroll", "--hands"}, {}, 0, true},
+    };
+    return specs;
+}
+
+const CommandSpec* findCommand(const std::string& name) {
+    for (const CommandSpec& spec : commandSpecs())
+        if (std::find(spec.names.begin(), spec.names.end(), name) != spec.names.end())
+            return &spec;
+    return nullptr;
+}
+
+std::size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<std::size_t> row(b.size() + 1);
+    for (std::size_t j = 0; j <= b.size(); ++j) row[j] = j;
+    for (std::size_t i = 1; i <= a.size(); ++i) {
+        std::size_t diagonal = row[0];
+        row[0] = i;
+        for (std::size_t j = 1; j <= b.size(); ++j) {
+            const std::size_t above = row[j];
+            row[j] = std::min({row[j] + 1, row[j - 1] + 1,
+                               diagonal + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diagonal = above;
+        }
+    }
+    return row[b.size()];
+}
+
+// " (did you mean 'x'?)" for the closest candidate within two edits, else "".
+std::string suggestion(const std::string& word, const std::vector<std::string>& options) {
+    std::string best;
+    std::size_t bestDistance = 3;
+    for (const std::string& option : options) {
+        const std::size_t d = editDistance(word, option);
+        if (d < bestDistance) {
+            bestDistance = d;
+            best = option;
+        }
+    }
+    return best.empty() ? "" : " (did you mean '" + best + "'?)";
+}
+
+// Checks args[1..] against the command's spec and returns its positionals.
+std::vector<std::string> validateArgs(const CommandSpec& spec,
+                                      const std::vector<std::string>& args) {
+    std::vector<std::string> valueFlags = spec.valueFlags;
+    valueFlags.insert(valueFlags.end(), kRuleValueFlags.begin(), kRuleValueFlags.end());
+    std::vector<std::string> boolFlags = spec.boolFlags;
+    boolFlags.insert(boolFlags.end(), kRuleBoolFlags.begin(), kRuleBoolFlags.end());
+    boolFlags.push_back("--json");
+    const auto has = [](const std::vector<std::string>& v, const std::string& x) {
+        return std::find(v.begin(), v.end(), x) != v.end();
+    };
+    const std::string& cmd = spec.names.front();
+
+    std::vector<std::string> positionals;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        const bool looksLikeFlag = arg.size() > 1 && arg[0] == '-' &&
+            !std::isdigit(static_cast<unsigned char>(arg[1])) && arg[1] != '.';
+        if (!looksLikeFlag) {
+            if (positionals.size() >= spec.maxPositionals)
+                throw std::invalid_argument("unexpected argument '" + arg + "' for '" +
+                                            cmd + "'");
+            positionals.push_back(arg);
+            continue;
+        }
+        if (has(valueFlags, arg)) {
+            if (i + 1 >= args.size()) throw std::invalid_argument(arg + " needs a value");
+            ++i;                      // the value may itself start with '-'
+            continue;
+        }
+        if (arg == "--json" && !spec.json)
+            throw std::invalid_argument("'" + cmd + "' has no JSON output; drop --json");
+        if (has(boolFlags, arg)) continue;
+        std::vector<std::string> known = valueFlags;
+        known.insert(known.end(), boolFlags.begin(), boolFlags.end());
+        throw std::invalid_argument("unknown option '" + arg + "' for '" + cmd + "'" +
+                                    suggestion(arg, known));
+    }
+    return positionals;
+}
 
 static int runCli(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
 
     if (args.empty()) return interactiveMenu();
 
+    const std::string& cmd = args[0];
+    const CommandSpec* spec = findCommand(cmd);
+    if (!spec) {
+        std::vector<std::string> names;
+        for (const CommandSpec& c : commandSpecs()) names.push_back(c.names.front());
+        throw std::invalid_argument("unknown command '" + cmd + "'" +
+                                    suggestion(cmd, names));
+    }
+    const std::vector<std::string> positionals = validateArgs(*spec, args);
+    const std::string& name = spec->names.front();
+    const auto agentArg = [&](const std::string& def) {
+        return positionals.empty() ? def : positionals.front();
+    };
+
     const Rules rules = parseRules(args);
     const unsigned seed = parseSeed(args, 2024);
-    const std::string& cmd = args[0];
     const bool jsonMode = hasFlag(args, "--json");
 
-    if (cmd == "version" || cmd == "--version" || cmd == "-V") {
+    if (name == "version") {
         if (jsonMode) {
-            std::cout << "{\"version\":\"" << kVersion << "\"}\n";
+            std::cout << jsonHead("version", rules) << "}\n";
         } else {
             std::cout << "blackjack " << kVersion << "\n";
         }
         return 0;
     }
-    if (cmd == "play")    { BasicStrategyAgent advisor(rules); playInteractive(&advisor, rules, seed); return 0; }
-    if (cmd == "compare") {
+    if (name == "help")    { usage(); return 0; }
+    if (name == "play")    { BasicStrategyAgent advisor(rules); playInteractive(&advisor, rules, seed); return 0; }
+    if (name == "compare") {
         const long episodes = argCount(args, "--episodes", 500000);
         return cmdCompare(episodes,
                           argCount(args, "--hands", 200000), rules, seed, jsonMode,
                           parseProgressEvery(args, episodes),
                           !hasFlag(args, "--no-persist"));
     }
-    if (cmd == "train")   return cmdTrain(args, rules, seed);
-    if (cmd == "eval")    return cmdEval(args, rules, seed);
-    if (cmd == "chart")   return cmdChart(args, rules, seed);
-    if (cmd == "export-chart" || cmd == "export_chart")
-        return cmdExportChart(args, rules, seed);
-    if (cmd == "watch")   return cmdWatch(args, rules, seed);
-    if (cmd == "demo")    return cmdDemo(rules, seed, jsonMode);
-    if (cmd == "ev") {
+    if (name == "train")   return cmdTrain(args, agentArg("q"), rules, seed);
+    if (name == "eval")    return cmdEval(args, agentArg("basic"), rules, seed);
+    if (name == "chart")   return cmdChart(args, agentArg("basic"), rules, seed);
+    if (name == "export-chart")
+        return cmdExportChart(args, agentArg("basic"), rules, seed);
+    if (name == "watch")   return cmdWatch(args, rules, seed);
+    if (name == "demo")    return cmdDemo(rules, seed, jsonMode);
+    if (name == "ev") {
         const int player = static_cast<int>(argLongInRange(args, "--player", 16, 4, 21));
         const int dealer = static_cast<int>(argLongInRange(args, "--dealer", 10, 2, 11));
         const bool soft = hasFlag(args, "--soft");
         const ActionEV ev = infiniteDeckEV(player, dealer, soft, rules);
         if (jsonMode) {
             std::cout << std::fixed << std::setprecision(6)
-                      << "{\"player\":" << player << ",\"dealer\":" << dealer
+                      << jsonHead("ev", rules)
+                      << ",\"player\":" << player << ",\"dealer\":" << dealer
                       << ",\"soft\":" << (soft ? "true" : "false")
                       << ",\"stand\":" << ev.stand
                       << ",\"hit\":" << ev.hit
@@ -946,8 +1070,8 @@ static int runCli(int argc, char** argv) {
         }
         return 0;
     }
-    if (cmd == "ev-grid" || cmd == "ev_grid") {
-        if (jsonMode) std::cout << "{\"hard\":{";
+    if (name == "ev-grid") {
+        if (jsonMode) std::cout << jsonHead("ev-grid", rules) << ",\"hard\":{";
         else std::cout << "Stand EV (infinite deck)  hard totals vs dealer\n     2      3      4      5      6      7      8      9     10      A\n";
         for (int t = 20; t >= 5; --t) {
             if (jsonMode) {
@@ -971,11 +1095,12 @@ static int runCli(int argc, char** argv) {
         if (jsonMode) std::cout << "}}\n";
         return 0;
     }
-    if (cmd == "indices" || cmd == "index") {
+    if (name == "indices") {
+        // A bare array: the browser parity test reads it as-is.
         std::cout << CountingAgent::exportIndexPlays(jsonMode);
         return 0;
     }
-    if (cmd == "ruin") {
+    if (name == "ruin") {
         CountingAgent counter(rules);
         const double bank = argDouble(args, "--bankroll", 200.0);
         if (bank < 1.0) throw std::invalid_argument("--bankroll must be at least 1 unit");
@@ -983,7 +1108,9 @@ static int runCli(int argc, char** argv) {
         const BankrollPath path = simulateBankroll(counter, bank, hands, rules, seed);
         if (jsonMode) {
             std::cout << std::fixed << std::setprecision(4)
-                      << "{\"start\":" << path.start
+                      << jsonHead("ruin", rules)
+                      << ",\"seed\":" << seed
+                      << ",\"start\":" << path.start
                       << ",\"end\":" << path.end
                       << ",\"min\":" << path.minBank
                       << ",\"max\":" << path.maxBank
@@ -1001,11 +1128,7 @@ static int runCli(int argc, char** argv) {
         }
         return 0;
     }
-    if (cmd == "-h" || cmd == "--help" || cmd == "help") { usage(); return 0; }
-
-    std::cout << "Unknown command: " << cmd << "\n\n";
-    usage();
-    return 1;
+    throw std::logic_error("command '" + name + "' is registered but not dispatched");
 }
 
 int main(int argc, char** argv) {

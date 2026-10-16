@@ -77,6 +77,8 @@ add_library(bjcore
     src/Chart.cpp
     src/Stats.cpp
     src/Persistence.cpp
+    src/Json.cpp
+    src/Rules.cpp
     src/Game.cpp
     src/Analyzer.cpp
 )
@@ -96,6 +98,7 @@ target_link_libraries(bjcore PRIVATE Threads::Threads)
 if(NOT BLACKJACK_SQLITE STREQUAL "OFF")
     find_package(SQLite3 QUIET)
     if(SQLite3_FOUND)
+        set(BLACKJACK_HAVE_SQLITE TRUE)
         message(STATUS "SQLite ${SQLite3_VERSION} found -- SQL persistence enabled")
         target_compile_definitions(bjcore PRIVATE USE_SQLITE)
         target_link_libraries(bjcore PRIVATE SQLite::SQLite3)
@@ -118,6 +121,11 @@ if(BUILD_TESTING)
     add_executable(bjtests tests/tests.cpp)
     target_link_libraries(bjtests PRIVATE blackjack::core)
     blackjack_configure_target(bjtests)
+    if(BLACKJACK_HAVE_SQLITE)
+        # The schema-migration test opens blackjack.db with sqlite3 directly.
+        target_compile_definitions(bjtests PRIVATE USE_SQLITE)
+        target_link_libraries(bjtests PRIVATE SQLite::SQLite3)
+    endif()
     add_test(NAME unit COMMAND bjtests)
     set_tests_properties(unit PROPERTIES TIMEOUT 120)
 endif()
@@ -160,6 +168,7 @@ set(CPACK_SOURCE_IGNORE_FILES
     "\\.a$"
     "\\.db$"
     "/stats\\.csv$"
+    "/stats\\.v1[^/]*\\.csv$"
     "\\.policy$"
     "/policy\\.txt$"
     "\\.DS_Store$"

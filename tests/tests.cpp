@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -22,13 +23,19 @@
 #include "blackjack/ExpectedSarsaAgent.hpp"
 #include "blackjack/Game.hpp"
 #include "blackjack/Hand.hpp"
+#include "blackjack/Json.hpp"
 #include "blackjack/MonteCarloAgent.hpp"
+#include "blackjack/Persistence.hpp"
 #include "blackjack/QLearningAgent.hpp"
 #include "blackjack/RandomAgent.hpp"
 #include "blackjack/Rules.hpp"
 #include "blackjack/SarsaAgent.hpp"
 #include "blackjack/Seeds.hpp"
 #include "blackjack/Stats.hpp"
+
+#ifdef USE_SQLITE
+#include <sqlite3.h>
+#endif
 
 using namespace blackjack;
 
@@ -1733,6 +1740,148 @@ static void testInsuranceStakeReported() {
     CHECK(sawEnhc);
 }
 
+static void testRulesJson() {
+    const std::string us = rulesToJson(Rules{});
+    for (const char* key : {"decks", "dealerHitsSoft17", "blackjackPayout",
+                            "penetration", "allowDouble", "allowSurrender",
+                            "allowInsurance", "allowSplit", "doubleAfterSplit",
+                            "maxSplitHands", "resplitAces", "hitSplitAces",
+                            "holeCardRule", "dealerBlackjackRule"}) {
+        CHECK(us.find(std::string("\"") + key + "\":") != std::string::npos);
+    }
+    CHECK(us.find("\"decks\":6,") != std::string::npos);
+    CHECK(us.find("\"blackjackPayout\":1.5,") != std::string::npos);
+    CHECK(us.find("\"penetration\":0.2,") != std::string::npos);
+    CHECK(us.find("\"holeCardRule\":\"us-peek\"") != std::string::npos);
+    CHECK(us.find("\"dealerBlackjackRule\":null") != std::string::npos);
+
+    Rules enhc;
+    enhc.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    CHECK(rulesToJson(enhc).find("\"holeCardRule\":\"european-no-hole-card\"") !=
+          std::string::npos);
+    CHECK(rulesToJson(enhc).find("\"dealerBlackjackRule\":\"all-bets-lose\"") !=
+          std::string::npos);
+    enhc.dealerBlackjackRule = DealerBlackjackRule::OriginalBetsOnly;
+    CHECK(rulesToJson(enhc).find("\"dealerBlackjackRule\":\"original-bets-only\"") !=
+          std::string::npos);
+
+    CHECK(rulesSummary(Rules{}) == "6D S17 3:2 DAS LS split4 US-peek pen80");
+    Rules odd;
+    odd.numDecks = 1;
+    odd.dealerHitsSoft17 = true;
+    odd.blackjackPayout = 1.2;
+    odd.doubleAfterSplit = false;
+    odd.allowSurrender = false;
+    odd.penetration = 0.125;
+    CHECK(rulesSummary(odd) == "1D H17 6:5 noDAS noLS split4 US-peek pen87.5");
+    CHECK(rulesSummary(enhc).find(" ENHC-OBO ") != std::string::npos);
+    CHECK(payoutLabel(1.5) == "3:2");
+    CHECK(payoutLabel(1.2) == "6:5");
+    CHECK(payoutLabel(2.0) == "2:1");
+    CHECK(payoutLabel(1.0) == "1:1");
+    CHECK(payoutLabel(1.3) == "1.3:1");
+
+    CHECK(jsonNumber(0.1) == "0.1");
+    CHECK(jsonNumber(-3.0) == "-3");
+    CHECK(jsonNumber(std::numeric_limits<double>::infinity()) == "null");
+    CHECK(jsonEscape("a\"b\\c\n\x01") == "a\\\"b\\\\c\\n\\u0001");
+    const std::string row = statsToJsonObject("X", Stats{}, 0);
+    for (const char* key : {"rounds_wagered", "rounds_sat_out", "opening_wagered",
+                            "total_wagered", "insurance_wagered",
+                            "return_per_wagered_round", "return_on_wager",
+                            "return_on_wager_stderr", "edge_ci95_low",
+                            "edge_ci95_high", "avg_total_stake", "uncertainty",
+                            "batches", "batch_rounds", "edge_stderr", "win_rate"}) {
+        CHECK(row.find(std::string("\"") + key + "\":") != std::string::npos);
+    }
+}
+
+// Schema v2: an old stats.csv is kept, never overwritten, and an old SQLite
+// table gains the provenance columns without losing its rows.
+static void testStatsStoreSchemaV2() {
+    const std::string dir = "bjtests-store-v2";
+    const std::string csv = dir + "/stats.csv";
+    std::filesystem::remove_all(dir);
+    CHECK(std::filesystem::create_directory(dir));
+
+    const std::string oldHeader =
+        "agent,episodes,hands,wins,losses,pushes,blackjacks,bankroll,win_rate,"
+        "edge_per_hand\n";
+    CHECK(writeTextFile(csv, oldHeader + "Basic-Strategy,0,10,4,5,1,0,-1,0.4,-0.1\n"));
+    CHECK(writeTextFile(dir + "/stats.v1.csv", "taken\n"));
+
+    Stats s;
+    s.record(1.0);
+    s.record(-1.0, false, 2.0);
+    s.endBatch();
+    const RunContext ctx{"9.9.9", rulesToJson(Rules{}), 77};
+    StatsStore store(dir);
+    CHECK(store.recordRun("Basic-Strategy", 0, s, ctx));
+    CHECK(store.recordRun("Basic-Strategy", 0, s, ctx));
+
+    CHECK(readTextFile(dir + "/stats.v1.csv") == "taken\n");   // never clobbered
+    CHECK(readTextFile(dir + "/stats.v1.2.csv").find("Basic-Strategy,0,10,4") !=
+          std::string::npos);
+    const std::string fresh = readTextFile(csv);
+    CHECK(fresh.rfind(std::string(StatsStore::csvHeader()) + "\n", 0) == 0);
+    CHECK(fresh.find("9.9.9,Basic-Strategy,0,77,\"{\"\"decks\"\":6,") !=
+          std::string::npos);
+    CHECK(std::count(fresh.begin(), fresh.end(), '\n') == 3);  // header + 2 rows
+
+#ifdef USE_SQLITE
+    // A 1.x database: the old table and view, one row.
+    const std::string dbPath = dir + "/blackjack.db";
+    std::remove(dbPath.c_str());
+    sqlite3* db = nullptr;
+    CHECK(sqlite3_open(dbPath.c_str(), &db) == SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "CREATE TABLE training_runs (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " agent TEXT NOT NULL, episodes INTEGER NOT NULL, hands INTEGER NOT NULL,"
+        " wins INTEGER NOT NULL, losses INTEGER NOT NULL, pushes INTEGER NOT NULL,"
+        " blackjacks INTEGER NOT NULL, bankroll REAL NOT NULL,"
+        " win_rate REAL NOT NULL, edge_per_hand REAL NOT NULL,"
+        " created_at TEXT DEFAULT (datetime('now')));"
+        "CREATE VIEW best_by_agent AS SELECT agent, MAX(edge_per_hand) AS"
+        " best_edge_per_hand, COUNT(*) AS runs FROM training_runs GROUP BY agent;"
+        "INSERT INTO training_runs (agent,episodes,hands,wins,losses,pushes,"
+        " blackjacks,bankroll,win_rate,edge_per_hand)"
+        " VALUES ('Old',0,10,4,5,1,0,-1,0.4,-0.1);",
+        nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(db);
+
+    Rules h17;
+    h17.dealerHitsSoft17 = true;
+    CHECK(store.recordRun("Basic-Strategy", 0, s, ctx));
+    CHECK(store.recordRun("Basic-Strategy", 0, s,
+                          RunContext{"9.9.9", rulesToJson(h17), 78}));
+
+    CHECK(sqlite3_open(dbPath.c_str(), &db) == SQLITE_OK);
+    auto scalar = [&](const char* sql) {
+        sqlite3_stmt* stmt = nullptr;
+        std::string out = "<error>";
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK &&
+            sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* text = sqlite3_column_text(stmt, 0);
+            out = text ? reinterpret_cast<const char*>(text) : "<null>";
+        }
+        sqlite3_finalize(stmt);
+        return out;
+    };
+    CHECK(scalar("SELECT COUNT(*) FROM training_runs") == "3");
+    CHECK(scalar("SELECT agent FROM training_runs WHERE id = 1") == "Old");
+    CHECK(scalar("SELECT version FROM training_runs WHERE id = 1") == "<null>");
+    CHECK(scalar("SELECT version || ':' || seed || ':' || rounds_wagered"
+                 " FROM training_runs WHERE id = 2") == "9.9.9:77:2");
+    CHECK(scalar("SELECT total_wagered FROM training_runs WHERE id = 2") == "3.0");
+    CHECK(scalar("SELECT COUNT(*) FROM best_by_agent WHERE agent = 'Basic-Strategy'")
+          == "2");                                            // one per rule set
+    sqlite3_close(db);
+    std::remove(dbPath.c_str());
+#endif
+
+    std::filesystem::remove_all(dir);
+}
+
 int main() {
     testCards();
     testActionIndexing();
@@ -1780,6 +1929,8 @@ int main() {
     testEvaluateBatchesDeterministic();
     testEvaluateCountingAccounting();
     testInsuranceStakeReported();
+    testRulesJson();
+    testStatsStoreSchemaV2();
 
     if (g_failures == 0) {
         std::cout << "ALL TESTS PASSED\n";

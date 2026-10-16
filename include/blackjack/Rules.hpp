@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace blackjack {
 
@@ -61,5 +62,20 @@ inline void validateRules(const Rules& rules) {
     if (rules.maxSplitHands < 1 || rules.maxSplitHands > 32)
         throw std::invalid_argument("maxSplitHands must be in [1, 32]");
 }
+
+// The rule set as a JSON object, with exactly the keys scripts/benchmark.py
+// writes: decks, dealerHitsSoft17, blackjackPayout, penetration, allowDouble,
+// allowSurrender, allowInsurance, allowSplit, doubleAfterSplit, maxSplitHands,
+// resplitAces, hitSplitAces, holeCardRule ("us-peek" |
+// "european-no-hole-card") and dealerBlackjackRule ("all-bets-lose" |
+// "original-bets-only", null under US peek). Every JSON result carries it.
+std::string rulesToJson(const Rules& rules);
+
+// One-line key for a rule set, e.g. "6D S17 3:2 DAS LS split4 US-peek pen80".
+// Departures from the defaults add tokens such as "noDbl", "noIns", "RSA".
+std::string rulesSummary(const Rules& rules);
+
+// Blackjack payout as a ratio: "3:2", "6:5", "2:1", "1:1", else "1.3:1".
+std::string payoutLabel(double payout);
 
 } // namespace blackjack

@@ -19,6 +19,29 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   `returnOnWagerStderr()` use the between-batch spread when there are two or
   more batches, and `uncertaintyMethod()` says which estimate was used.
   `Stats::merge()` folds tallies together.
+- Every result says where it came from. Each JSON object document (`version`,
+  `train`, `eval`, `compare`, `demo`, `ev`, `ev-grid`, `ruin`) carries a
+  top-level `"version"` and a `"rules"` object from the new `rulesToJson()`,
+  with exactly the keys `scripts/benchmark.py` writes; `indices --json` stays
+  a bare array for the browser parity test. Text results print a one-line
+  `rulesSummary()` (e.g. `6D S17 3:2 DAS LS split4 US-peek pen80`), the seed
+  and the version.
+- Stats JSON gains `rounds_wagered`, `rounds_sat_out`, `opening_wagered`,
+  `total_wagered`, `insurance_wagered`, `return_per_wagered_round`,
+  `return_on_wager`, `return_on_wager_stderr`, `edge_ci95_low`,
+  `edge_ci95_high`, `avg_total_stake`, `uncertainty`, `batches` and
+  `batch_rounds`. Numbers are written as the shortest decimal that reads back
+  exactly. The `compare`/`demo` tables add `ret/wager` and the ±95% half-width
+  of edge/hand.
+- Persistence schema v2: `stats.csv` rows and SQLite `training_runs` rows
+  carry `version`, `seed`, `rules`, `rounds_wagered`, `edge_stderr`,
+  `total_wagered` and `return_on_wager`; `best_by_agent` groups by agent *and*
+  rule set instead of mixing tables. A `stats.csv` with an older header is
+  kept as `stats.v1.csv` (`stats.v1.2.csv`, ... if taken), and an older
+  database gains the columns in place, so no recorded run is lost.
+- `include/blackjack/Json.hpp` (`jsonEscape`, `jsonNumber`,
+  `statsToJsonObject`, moved out of `main.cpp`) and `src/Rules.cpp`
+  (`rulesToJson`, `rulesSummary`, `payoutLabel`).
 - `Environment::insuranceStake()`: 0.5 units when insurance was taken, 0 when
   declined or when a natural took even money.
 - `RESPONSIBLE_USE.md`, `SECURITY.md`, `BENCHMARK_PROTOCOL.md`,
@@ -77,6 +100,19 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   80% penetration, 5,292 at `--penetration 0`). A hidden hole card from the
   retired shoe no longer adds to the new shoe's running count when it turns
   over. A test checks 200,000 one-deck rounds at penetration 0 and 0.20.
+- The CLI no longer guesses at what you meant. Every command has a list of
+  the flags it accepts: `eval basic --hand 10` used to play the default
+  200,000 hands and now fails with `unknown option '--hand' for 'eval' (did
+  you mean '--hands'?)`. Extra positional arguments, `--json` on a command
+  with no JSON output (`chart`, `watch`, `play`, `export-chart`) and unknown
+  commands are usage errors too: all exit 2 with `error: ...`.
+- `train --out` to a path that cannot be written exits 1 with `could not save
+  policy to '...'` (it used to exit 0), and so does a failed Double-Q `.dq`
+  save. `--out` with a non-learning agent is a usage error. `export-chart`
+  reports an unknown `--format` (exit 2) or a failed write (exit 1) through the
+  same `error:` path.
+- Blackjack payouts read as ratios: `blackjack pays 3:2` in `rulesLine` and
+  the `play` banner, not `1.5:1`.
 - `watch` and `play` no longer print a split A+10 as "(soft 21, blackjack)":
   a two-card 21 after a split is a plain soft 21 and pays 1:1.
 - The counter surrendered 16 vs 9 and 15 vs 10 at every count: below their
