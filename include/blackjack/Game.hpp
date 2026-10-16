@@ -8,13 +8,20 @@ namespace blackjack {
 
 class CountingAgent;  // defined in CountingAgent.hpp; used by reference below
 
+// Evaluation is dealt in independent batches of this many rounds, batch b
+// from a fresh Environment seeded batchSeed(seed, b) (Seeds.hpp). Stats gets
+// endBatch() after each, which gives cluster-robust standard errors.
+constexpr long kEvaluationBatchRounds = 10000;
+
 // Run `hands` hands of an agent's greedy policy and collect statistics.
+// Agents evaluated with the same seed see the same shoes.
 Stats evaluate(const Agent& agent, long hands, const Rules& rules = Rules{},
                unsigned seed = 12345);
 
 // Like evaluate, but feeds the live Hi-Lo true count to the counter so it can
 // vary its bet and make index-play deviations. Bankroll reflects the varying
-// stake, which is how the card-counting edge shows up.
+// stake, which is how the card-counting edge shows up. Rounds the counter
+// sits out count in Stats::hands but not in roundsWagered.
 Stats evaluateCounting(const CountingAgent& agent, long hands,
                        const Rules& rules = Rules{}, unsigned seed = 24680);
 

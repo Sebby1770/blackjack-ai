@@ -27,6 +27,8 @@
 #include "blackjack/RandomAgent.hpp"
 #include "blackjack/Rules.hpp"
 #include "blackjack/SarsaAgent.hpp"
+#include "blackjack/Seeds.hpp"
+#include "blackjack/Stats.hpp"
 
 using namespace blackjack;
 
@@ -1550,6 +1552,187 @@ static void testSplitHandNotLabelledBlackjack() {
     CHECK(ak.toString(true, false) == "?? K♥");
 }
 
+static bool near(double a, double b, double tol = 1e-12) {
+    return std::fabs(a - b) <= tol;
+}
+
+static RoundRecord roundOf(double net, double opening, double total,
+                           double insurance = 0.0, bool natural = false) {
+    RoundRecord r;
+    r.net = net;
+    r.openingBet = opening;
+    r.totalStake = total;
+    r.insuranceStake = insurance;
+    r.natural = natural;
+    return r;
+}
+
+static void testStatsWagerAccounting() {
+    Stats s;
+    s.recordRound(roundOf(0.0, 0.0, 0.0));            // sat out
+    s.recordRound(roundOf(1.5, 1.0, 1.0, 0.0, true)); // natural
+    s.recordRound(roundOf(2.0, 1.0, 2.0));            // won a double
+    s.recordRound(roundOf(-1.5, 1.0, 1.5, 0.5));      // insured, then lost
+    s.recordRound(roundOf(0.0, 1.0, 1.0));            // push
+    CHECK(s.hands == 5);
+    CHECK(s.roundsWagered == 4);
+    CHECK(s.roundsSatOut() == 1);
+    CHECK(s.wins == 2 && s.losses == 1 && s.pushes == 1);
+    CHECK(s.wins + s.losses + s.pushes == s.roundsWagered);
+    CHECK(s.blackjacks == 1);
+    CHECK(near(s.bankroll, 2.0));
+    CHECK(near(s.openingWagered, 4.0));
+    CHECK(near(s.totalWagered, 5.5));
+    CHECK(near(s.insuranceWagered, 0.5));
+    CHECK(near(s.winRate(), 0.5));
+    CHECK(near(s.edgePerHand(), 2.0 / 5.0));
+    CHECK(near(s.returnPerWageredRound(), 2.0 / 4.0));
+    CHECK(near(s.returnOnWager(), s.bankroll / s.totalWagered));
+    CHECK(near(s.avgBet(), 4.0 / 5.0));
+    CHECK(near(s.avgTotalStake(), 5.5 / 4.0));
+
+    // Flat shorthands stake one unit, or the given total.
+    Stats flat;
+    flat.record(-1.0);
+    flat.record(2.0, false, 2.0);
+    CHECK(near(flat.avgBet(), 1.0));
+    CHECK(near(flat.totalWagered, 3.0));
+
+    CHECK(throwsAs<std::invalid_argument>([] {
+        Stats bad;
+        bad.recordRound(roundOf(1.0, 0.0, 0.0));      // a sit-out cannot win
+    }));
+    CHECK(throwsAs<std::invalid_argument>([] {
+        Stats bad;
+        bad.recordRound(roundOf(std::numeric_limits<double>::quiet_NaN(), 1.0, 1.0));
+    }));
+
+    // merge() is a plain sum.
+    Stats merged = s;
+    merged.merge(flat);
+    CHECK(merged.hands == 7);
+    CHECK(near(merged.totalWagered, 8.5));
+    CHECK(near(merged.bankroll, 3.0));
+}
+
+static void testClusterStandardError() {
+    // Four batches of two rounds with batch means 1, 0, -1, 0: the SE is the
+    // sample SD of the batch means, sqrt(2/3), over sqrt(4).
+    Stats s;
+    const double nets[4][2] = {{1, 1}, {-1, 1}, {-1, -1}, {1, -1}};
+    for (const auto& batch : nets) {
+        for (double y : batch) s.record(y);
+        s.endBatch();
+    }
+    CHECK(s.batches == 4);
+    CHECK(s.uncertaintyMethod() == "independent-batch-cluster");
+    CHECK(near(s.edgeStderr(), std::sqrt(2.0 / 3.0) / 2.0));
+    CHECK(near(s.edgeCi95High() - s.edgeCi95Low(), 2.0 * 1.96 * s.edgeStderr()));
+
+    // Ratio SE of return on wager: batches (Y, W) = (3, 3), (0, 2), (-3, 3),
+    // so R = 0 and SE = sqrt(3/2 * (9 + 0 + 9)) / 8.
+    Stats r;
+    r.record(2.0, false, 2.0); r.record(1.0); r.endBatch();
+    r.record(-1.0); r.record(1.0); r.endBatch();
+    r.record(-2.0, false, 2.0); r.record(-1.0); r.endBatch();
+    CHECK(near(r.returnOnWager(), 0.0));
+    CHECK(near(r.returnOnWagerStderr(), std::sqrt(1.5 * 18.0) / 8.0));
+
+    // One batch is not enough to estimate between-batch spread: fall back to
+    // the per-round sample SE (y = 1, -1, 0: s = 1, SE = 1/sqrt(3)) and the
+    // per-round ratio residuals (sqrt(2) / 3).
+    Stats one;
+    one.record(1.0); one.record(-1.0); one.record(0.0);
+    one.endBatch();
+    CHECK(one.uncertaintyMethod() == "per-round-iid");
+    CHECK(near(one.edgeStderr(), 1.0 / std::sqrt(3.0)));
+    CHECK(near(one.returnOnWagerStderr(), std::sqrt(2.0) / 3.0));
+
+    // Rounds recorded after the last endBatch() leave the batches incomplete.
+    Stats open = s;
+    open.record(1.0);
+    CHECK(open.uncertaintyMethod() == "per-round-iid");
+}
+
+static void testEvaluateBatchesDeterministic() {
+    BasicStrategyAgent basic;
+    const Stats a = evaluate(basic, 25000, Rules{}, 7);
+    const Stats b = evaluate(basic, 25000, Rules{}, 7);
+    CHECK(a.hands == 25000);
+    CHECK(a.batches == 3);                  // 10,000 + 10,000 + 5,000
+    CHECK(a.uncertaintyMethod() == "independent-batch-cluster");
+    CHECK(a.bankroll == b.bankroll);
+    CHECK(a.wins == b.wins && a.losses == b.losses && a.pushes == b.pushes);
+    CHECK(a.totalWagered == b.totalWagered);
+    CHECK(a.edgeStderr() == b.edgeStderr());
+    CHECK(a.roundsWagered == a.hands);      // flat agents never sit out
+    CHECK(a.totalWagered > static_cast<double>(a.hands)); // doubles and splits
+    CHECK(a.insuranceWagered == 0.0);       // flat agents never insure
+    CHECK(a.edgeStderr() > 0.0 && a.edgeStderr() < 0.02);
+    const Stats other = evaluate(basic, 25000, Rules{}, 8);
+    CHECK(other.bankroll != a.bankroll);
+    CHECK(batchSeed(7, 0) != batchSeed(7, 1));
+    CHECK(batchSeed(7, 0) != batchSeed(8, 0));
+}
+
+static void testEvaluateCountingAccounting() {
+    CountingAgent counter;
+    const Stats s = evaluateCounting(counter, 30000, Rules{}, 2024);
+    CHECK(s.hands == 30000);
+    CHECK(s.batches == 3);
+    CHECK(s.wins + s.losses + s.pushes == s.roundsWagered);
+    CHECK(s.roundsWagered < s.hands);       // the counter sits out bad counts
+    CHECK(s.roundsSatOut() > 0);
+    CHECK(s.totalWagered >= s.openingWagered);
+    CHECK(s.openingWagered >= static_cast<double>(s.roundsWagered));
+    CHECK(s.insuranceWagered >= 0.0);
+    CHECK(std::isfinite(s.returnOnWager()) && std::isfinite(s.returnOnWagerStderr()));
+}
+
+static void testInsuranceStakeReported() {
+    Rules r;
+    bool sawTake = false, sawDecline = false, sawEvenMoney = false;
+    for (unsigned seed = 1; seed < 20000 && !(sawTake && sawDecline && sawEvenMoney);
+         ++seed) {
+        for (bool take : {true, false}) {
+            Environment env(r, seed);
+            env.reset(true);
+            if (!env.insuranceOffered()) break;
+            const bool natural = env.player().isBlackjack();
+            CHECK(env.insuranceStake() == 0.0);
+            Environment::Step s = env.resolveInsurance(take);
+            if (take && natural) {
+                CHECK(env.insuranceStake() == 0.0);   // even money is not a bet
+                sawEvenMoney = true;
+            } else if (take) {
+                CHECK(env.insuranceStake() == 0.5);
+                sawTake = true;
+            } else {
+                CHECK(env.insuranceStake() == 0.0);
+                sawDecline = true;
+            }
+            finishByStanding(env, s);
+            env.reset(false);                        // a new round clears it
+            CHECK(env.insuranceStake() == 0.0);
+        }
+    }
+    CHECK(sawTake && sawDecline && sawEvenMoney);
+
+    // ENHC defers settlement but places the same stake.
+    Rules enhc;
+    enhc.holeCardRule = HoleCardRule::EuropeanNoHoleCard;
+    bool sawEnhc = false;
+    for (unsigned seed = 1; seed < 2000 && !sawEnhc; ++seed) {
+        Environment env(enhc, seed);
+        env.reset(true);
+        if (!env.insuranceOffered() || env.player().isBlackjack()) continue;
+        env.resolveInsurance(true);
+        CHECK(env.insuranceStake() == 0.5);
+        sawEnhc = true;
+    }
+    CHECK(sawEnhc);
+}
+
 int main() {
     testCards();
     testActionIndexing();
@@ -1592,6 +1775,11 @@ int main() {
     testPolicyPersistenceCompatibilityAndStrictness();
     testMidRoundReshuffleNoDuplicates();
     testSplitHandNotLabelledBlackjack();
+    testStatsWagerAccounting();
+    testClusterStandardError();
+    testEvaluateBatchesDeterministic();
+    testEvaluateCountingAccounting();
+    testInsuranceStakeReported();
 
     if (g_failures == 0) {
         std::cout << "ALL TESTS PASSED\n";

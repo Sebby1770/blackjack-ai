@@ -6,6 +6,21 @@ Imports Codex's uncommitted "ethical product upgrade" (written against 1.7.0)
 on top of the 1.8 split engine and 1.9 European no-hole-card rules.
 
 ### Added
+- Honest money accounting in `Stats`: `roundsWagered` beside `hands` (rounds
+  observed, sit-outs included), `openingWagered`, `totalWagered` (opening +
+  double/split stake + insurance) and `insuranceWagered`, with
+  `returnOnWager()`, `returnPerWageredRound()`, `avgTotalStake()` and
+  `roundsSatOut()`. Callers record a `RoundRecord`; `record(reward, natural)`
+  stays as the flat one-unit shorthand. Ports the idea of Codex's earliest
+  draft (`recordWagered` / `recordIndependentBatch`).
+- Cluster-robust uncertainty: `evaluate()` and `evaluateCounting()` deal
+  `ceil(hands / 10000)` independent batches, batch *b* on a fresh shoe seeded
+  `batchSeed(seed, b)` (SplitMix64, new `Seeds.hpp`). `edgeStderr()` and
+  `returnOnWagerStderr()` use the between-batch spread when there are two or
+  more batches, and `uncertaintyMethod()` says which estimate was used.
+  `Stats::merge()` folds tallies together.
+- `Environment::insuranceStake()`: 0.5 units when insurance was taken, 0 when
+  declined or when a natural took even money.
 - `RESPONSIBLE_USE.md`, `SECURITY.md`, `BENCHMARK_PROTOCOL.md`,
   `PRODUCT_STRATEGY.md`, and `CITATION.cff`, plus GitHub issue and pull-request
   templates. Version references point at 1.9.x.
@@ -83,6 +98,14 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   numbers now print `error: ...` and exit non-zero. CI checks each case.
 
 ### Changed
+- Evaluation numbers for a given seed differ from 1.9: every
+  `kEvaluationBatchRounds` (10,000) rounds start a freshly seeded shoe. Flat
+  agents in `compare` still share one evaluation seed, so they still see the
+  same shoes.
+- `win_rate` / `win%` is wins over rounds actually wagered. The counter's
+  sit-outs used to count as pushes and dilute it.
+- `Stats::wagered` is now `openingWagered`, and `avgBet()` is opening stake
+  per observed round (still 1.0 for flat agents).
 - `-Wpedantic` joins `-Wall -Wextra` in both build systems; the 1.9 sources are
   clean under it with Apple clang.
 - CPack source packages keep `*.md` files: `CPACK_VERBATIM_VARIABLES` stops

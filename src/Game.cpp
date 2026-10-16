@@ -1,59 +1,92 @@
 #include "blackjack/Game.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <string>
 
 #include "blackjack/CountingAgent.hpp"
 #include "blackjack/Environment.hpp"
+#include "blackjack/Seeds.hpp"
 
 namespace blackjack {
 
-Stats evaluate(const Agent& agent, long hands, const Rules& rules, unsigned seed) {
-    Environment env(rules, seed);
+namespace {
+
+// Play `hands` rounds as ceil(hands / kEvaluationBatchRounds) independent
+// batches, closing a Stats batch after each.
+template <typename PlayBatch>
+Stats playBatches(long hands, const Rules& rules, unsigned seed, PlayBatch play) {
     Stats stats;
-    for (long i = 0; i < hands; ++i) {
-        Environment::Step step = env.reset();
-        const bool natural = env.player().isBlackjack();
-        double roundReward = step.reward;
-        while (!step.done) {
-            const Action a = agent.act(step.state, step.legal);
-            step = env.step(a);
-            roundReward += step.reward;
-        }
-        stats.record(roundReward, natural && roundReward > 0.0);
+    for (long start = 0, batch = 0; start < hands;
+         start += kEvaluationBatchRounds, ++batch) {
+        Environment env(rules, batchSeed(seed, static_cast<std::uint64_t>(batch)));
+        play(env, std::min(kEvaluationBatchRounds, hands - start), stats);
+        stats.endBatch();
     }
     return stats;
 }
 
+} // namespace
+
+Stats evaluate(const Agent& agent, long hands, const Rules& rules, unsigned seed) {
+    return playBatches(hands, rules, seed, [&](Environment& env, long rounds,
+                                               Stats& stats) {
+        for (long i = 0; i < rounds; ++i) {
+            Environment::Step step = env.reset();
+            const bool natural = env.player().isBlackjack();
+            double roundReward = step.reward;
+            while (!step.done) {
+                const Action a = agent.act(step.state, step.legal);
+                step = env.step(a);
+                roundReward += step.reward;
+            }
+            RoundRecord round;
+            round.net = roundReward;
+            round.totalStake = env.totalWager() + env.insuranceStake();
+            round.insuranceStake = env.insuranceStake();
+            round.natural = natural;
+            stats.recordRound(round);
+        }
+    });
+}
+
 Stats evaluateCounting(const CountingAgent& agent, long hands, const Rules& rules,
                        unsigned seed) {
-    Environment env(rules, seed);
-    Stats stats;
-    for (long i = 0; i < hands; ++i) {
-        // The bet is placed before the deal, off the count carried over from
-        // earlier hands in the shoe -- or zero when the cut card has come out
-        // and this round will be dealt from a fresh shoe.
-        const double betTc = env.nextBetTrueCount();
-        const double bet   = agent.sitOut(betTc) ? 0.0 : agent.betUnits(betTc);
+    return playBatches(hands, rules, seed, [&](Environment& env, long rounds,
+                                               Stats& stats) {
+        for (long i = 0; i < rounds; ++i) {
+            // The bet is placed before the deal, off the count carried over
+            // from earlier hands in the shoe -- or zero when the cut card has
+            // come out and this round will be dealt from a fresh shoe.
+            const double betTc = env.nextBetTrueCount();
+            const double bet = agent.sitOut(betTc) ? 0.0 : agent.betUnits(betTc);
 
-        Environment::Step step = env.reset(true);
-        if (env.insuranceOffered()) {
-            step = env.resolveInsurance(agent.takeInsurance(env.trueCount()));
+            Environment::Step step = env.reset(true);
+            if (env.insuranceOffered()) {
+                step = env.resolveInsurance(agent.takeInsurance(env.trueCount()));
+            }
+            const bool natural = env.player().isBlackjack();
+            double roundReward = step.reward;
+            while (!step.done) {
+                // Index plays use the post-deal true count: the US hole is
+                // hidden, while under ENHC the dealer's second card is not
+                // dealt yet.
+                const Action a = agent.decide(step.state, step.legal, env.trueCount());
+                step = env.step(a);
+                roundReward += step.reward;
+            }
+            // A sat-out round is still dealt (the shoe moves on) but stakes
+            // nothing: openingBet 0 records it in hands only.
+            RoundRecord round;
+            round.net = roundReward * bet;
+            round.openingBet = bet;
+            round.totalStake = (env.totalWager() + env.insuranceStake()) * bet;
+            round.insuranceStake = env.insuranceStake() * bet;
+            round.natural = natural;
+            stats.recordRound(round);
         }
-        const bool natural = env.player().isBlackjack();
-        double roundReward = step.reward;
-        while (!step.done) {
-            // Index plays use the post-deal true count: the US hole is hidden,
-            // while under ENHC the dealer's second card is not dealt yet.
-            const Action a = agent.decide(step.state, step.legal, env.trueCount());
-            step = env.step(a);
-            roundReward += step.reward;
-        }
-        stats.record(roundReward * bet, natural && roundReward > 0.0);
-        stats.wagered += bet;
-    }
-    return stats;
+    });
 }
 
 void watch(const Agent& agent, int hands, const Rules& rules, unsigned seed) {

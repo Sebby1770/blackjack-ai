@@ -65,6 +65,10 @@ public:
     const Rules& rules() const { return rules_; }
     // Total main-game stake committed this round (split and double exposure).
     double totalWager() const;
+    // Insurance side bet placed this round, per opening unit: 0.5 when taken,
+    // 0 when declined or when a natural took even money (a payout election,
+    // not a stake).
+    double insuranceStake() const { return insuranceStake_; }
 
     // Card-counting hooks (Hi-Lo). The count carries across hands within a shoe
     // and resets on each shuffle.
@@ -108,6 +112,7 @@ private:
     bool   insuranceOffered_ = false;
     bool   insuranceTaken_ = false;
     double insurancePnl_ = 0.0;
+    double insuranceStake_ = 0.0;
     // Extra split/double stakes on busted boxes remain provisional under ENHC
     // OBO until the delayed dealer card rules blackjack in or out.
     double pendingBustLiability_ = 0.0;

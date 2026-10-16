@@ -140,6 +140,7 @@ Environment::Step Environment::reset(bool offerInsurance) {
     insuranceOffered_ = false;
     insuranceTaken_ = false;
     insurancePnl_ = 0.0;
+    insuranceStake_ = 0.0;
     pendingBustLiability_ = 0.0;
 
     // US order: player, dealer up, player, dealer hole. ENHC stops after the
@@ -216,6 +217,8 @@ Environment::Step Environment::resolveInsurance(bool take) {
     if (!insuranceOffered_)
         throw std::logic_error("insurance is not currently offered");
     insuranceOffered_ = false;
+    // Taking insurance with a natural is even money: no side bet is placed.
+    insuranceStake_ = take && !player().isBlackjack() ? 0.5 : 0.0;
 
     if (usesEuropeanNoHoleCard()) {
         insuranceTaken_ = take;
