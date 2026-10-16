@@ -39,6 +39,27 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   rule set instead of mixing tables. A `stats.csv` with an older header is
   kept as `stats.v1.csv` (`stats.v1.2.csv`, ... if taken), and an older
   database gains the columns in place, so no recorded run is lost.
+- `scripts/benchmark.py` schema version 2. Each agent's summary adds
+  `returnOnWager`, `returnPerWageredRound`, `roundsWageredShare`,
+  `averageTotalStake` and `meanWithinSeedEdgeStderr` (the engine's
+  cluster-robust SE, averaged over seeds) beside the between-seed Student-t
+  interval, closing the Codex NOT DONE item: `BENCHMARK_PROTOCOL.md` asks for
+  return on total wager. Every run must report exactly the rules requested, so
+  drift between the script's flags and the engine stops the benchmark. The
+  manifest records the binary repo-relative (or by file name), never an
+  absolute home path.
+- `tests/test_benchmark.py` (standard-library `unittest`, a fake binary in
+  Python): summary maths for two and three runs, a rules mismatch exits,
+  `SHA256SUMS` covers every artifact, no absolute path in the manifest, no
+  `stats.csv` written.
+- `scripts/smoke.sh <binary> <outdir>`: the CLI and JSON smoke tests and the
+  invalid-input checks in one script, used by CI and runnable locally. It
+  checks every JSON document parses and carries `version` and `rules` equal
+  to the flags given, the counter's accounting identities, and the exit code
+  of each bad invocation (2 for usage, 1 for runtime failures). CI also runs
+  the Python tests and checks that the persistence upgrade keeps an old
+  `stats.csv` as `stats.v1.csv`, adds the SQLite columns and groups
+  `best_by_agent` by rules.
 - `include/blackjack/Json.hpp` (`jsonEscape`, `jsonNumber`,
   `statsToJsonObject`, moved out of `main.cpp`) and `src/Rules.cpp`
   (`rulesToJson`, `rulesSummary`, `payoutLabel`).

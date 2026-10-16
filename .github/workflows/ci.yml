@@ -32,7 +32,7 @@ jobs:
 
       - name: Install SQLite (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev sqlite3
 
       - name: Configure
         run: >-
@@ -49,67 +49,65 @@ jobs:
 
       - name: CLI and JSON smoke tests
         shell: bash
-        run: |
-          mkdir -p build/smoke
-          ./build/blackjack version --json > build/smoke/version.json
-          ./build/blackjack indices --json > build/smoke/indices.json
-          ./build/blackjack export-chart basic --format json > build/smoke/chart.json
-          ./build/blackjack eval basic --hands 250 --seed 7 --json > build/smoke/eval.json
-          ./build/blackjack eval basic --hands 250 --seed 7 --h17 --no-das --json > build/smoke/eval-h17-nodas.json
-          ./build/blackjack eval basic --hands 250 --seed 7 --enhc --json > build/smoke/eval-enhc.json
-          ./build/blackjack eval count --hands 250 --seed 7 --enhc-obo --json > build/smoke/eval-enhc-obo.json
-          ./build/blackjack demo --seed 7 --json > build/smoke/demo.json
-          for file in build/smoke/*.json; do
-            python3 -m json.tool "$file" > /dev/null
-          done
+        run: bash scripts/smoke.sh ./build/blackjack build/smoke
 
       - name: Browser strategy matches the C++ engine
         shell: bash
         run: BLACKJACK_BIN=./build/blackjack node --test tests/web_engine.test.js
 
-      - name: CLI rejects invalid input
-        shell: bash
-        run: |
-          expect_failure() {
-            if "$@" > /dev/null 2>&1; then
-              echo "Expected failure: $*" >&2
-              exit 1
-            fi
-          }
-          expect_failure ./build/blackjack not-a-command
-          expect_failure ./build/blackjack eval not-an-agent --hands 1
-          expect_failure ./build/blackjack eval q --in build/missing.policy --hands 1
-          printf '# no rows\n' > build/empty.policy
-          expect_failure ./build/blackjack eval q --in build/empty.policy --hands 1
-          expect_failure ./build/blackjack eval basic --hands -1
-          expect_failure ./build/blackjack eval basic --hands 12abc
-          expect_failure ./build/blackjack eval basic --decks 0
-          expect_failure ./build/blackjack eval basic --penetration 1
-          expect_failure ./build/blackjack eval basic --max-split-hands 0
-          expect_failure ./build/blackjack export-chart basic --format invalid
+      - name: Python script tests
+        if: runner.os == 'Linux'
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Verify CSV and SQLite persistence
         if: runner.os == 'Linux'
         run: |
           mkdir -p build/persistence-smoke
           cd build/persistence-smoke
+          # A 1.x stats.csv and blackjack.db: both must survive the upgrade.
+          printf 'agent,episodes,hands,wins,losses,pushes,blackjacks,bankroll,win_rate,edge_per_hand\nOld,0,10,4,5,1,0,-1,0.4,-0.1\n' > stats.csv
+          sqlite3 blackjack.db "CREATE TABLE training_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, episodes INTEGER NOT NULL, hands INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL, pushes INTEGER NOT NULL, blackjacks INTEGER NOT NULL, bankroll REAL NOT NULL, win_rate REAL NOT NULL, edge_per_hand REAL NOT NULL, created_at TEXT DEFAULT (datetime('now'))); INSERT INTO training_runs (agent,episodes,hands,wins,losses,pushes,blackjacks,bankroll,win_rate,edge_per_hand) VALUES ('Old',0,10,4,5,1,0,-1,0.4,-0.1);"
           ../blackjack eval basic --hands 100 --seed 11 --json > result.json
+          ../blackjack eval basic --hands 100 --seed 11 --h17 > /dev/null
           python3 -m json.tool result.json > /dev/null
           python3 - <<'PY'
           import csv
+          import json
           import sqlite3
 
+          with open("stats.v1.csv", newline="", encoding="utf-8") as stream:
+              old = list(csv.DictReader(stream))
+          assert [row["agent"] for row in old] == ["Old"], old
+
           with open("stats.csv", newline="", encoding="utf-8") as stream:
-              rows = list(csv.DictReader(stream))
-          assert len(rows) == 1, rows
+              reader = csv.DictReader(stream)
+              rows = list(reader)
+          assert reader.fieldnames == [
+              "version", "agent", "episodes", "seed", "rules", "hands",
+              "rounds_wagered", "wins", "losses", "pushes", "blackjacks",
+              "bankroll", "win_rate", "edge_per_hand", "edge_stderr",
+              "total_wagered", "return_on_wager",
+          ], reader.fieldnames
+          assert len(rows) == 2, rows
           assert rows[0]["agent"] == "Basic-Strategy", rows[0]
-          assert int(rows[0]["hands"]) == 100, rows[0]
+          assert int(rows[0]["hands"]) == 100 and rows[0]["seed"] == "11", rows[0]
+          s17, h17 = (json.loads(row["rules"]) for row in rows)
+          assert s17 == json.load(open("result.json"))["rules"], s17
+          assert h17["dealerHitsSoft17"] is True, h17
 
           with sqlite3.connect("blackjack.db") as database:
-              row = database.execute(
-                  "SELECT agent, hands FROM training_runs"
+              columns = {row[1] for row in database.execute("PRAGMA table_info(training_runs)")}
+              assert {"version", "seed", "rules", "rounds_wagered", "edge_stderr",
+                      "total_wagered", "return_on_wager"} <= columns, columns
+              rows = database.execute(
+                  "SELECT agent, hands, seed, rounds_wagered FROM training_runs ORDER BY id"
+              ).fetchall()
+              assert rows == [("Old", 10, None, None), ("Basic-Strategy", 100, 11, 100),
+                              ("Basic-Strategy", 100, 11, 100)], rows
+              groups = database.execute(
+                  "SELECT COUNT(*) FROM best_by_agent WHERE agent = 'Basic-Strategy'"
               ).fetchone()
-          assert row == ("Basic-Strategy", 100), row
+          assert groups == (2,), groups   # one row per rule set
           PY
 
       - name: Benchmark script smoke test
@@ -121,6 +119,14 @@ jobs:
             --runs 2 --episodes 2000 --hands 2000 --seed 7 --obo
           (cd ../bench-smoke && sha256sum -c SHA256SUMS)
           test ! -e stats.csv   # compare --no-persist
+          python3 - <<'PY'
+          import json
+          summary = json.load(open("../bench-smoke/summary.json"))
+          assert summary["schemaVersion"] == 2, summary["schemaVersion"]
+          assert all("returnOnWager" in agent for agent in summary["agents"])
+          manifest = open("../bench-smoke/manifest.json").read()
+          assert "/home/" not in manifest and "/Users/" not in manifest
+          PY
 
       - name: Install smoke test
         shell: bash

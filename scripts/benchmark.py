@@ -4,6 +4,11 @@
 The script deliberately treats variation between independently trained policies
 as the primary unit of uncertainty. It does not turn a large number of hands
 from one training seed into an overconfident product claim.
+
+Schema version 2 (engine 2.0.0) adds money-at-risk summaries (return on total
+wager, share of rounds wagered, average total stake) and the engine's own
+within-seed standard error, and refuses any run whose reported rules differ
+from the rules requested.
 """
 
 from __future__ import annotations
@@ -188,9 +193,67 @@ def rule_flags(args: argparse.Namespace) -> list[str]:
     return flags
 
 
-def validate_payload(payload: Any, expected_seed: int, expected_hands: int) -> dict[str, Any]:
+SCHEMA_VERSION = 2
+
+# Per-agent fields every compare result must carry as finite numbers.
+REQUIRED_NUMBERS = (
+    "edge_per_hand",
+    "edge_stderr",
+    "win_rate",
+    "avg_bet",
+    "return_per_wagered_round",
+    "return_on_wager",
+    "avg_total_stake",
+)
+
+
+def requested_rules(args: argparse.Namespace) -> dict[str, Any]:
+    """The rules object the engine must echo back (rulesToJson's keys)."""
+    enhc = args.enhc or args.obo
+    return {
+        "decks": args.decks,
+        "dealerHitsSoft17": args.h17,
+        "blackjackPayout": args.payout,
+        "penetration": args.penetration,
+        "allowDouble": not args.no_double,
+        "allowSurrender": not args.no_surrender,
+        "allowInsurance": not args.no_insurance,
+        "allowSplit": not args.no_split,
+        "doubleAfterSplit": not args.no_das,
+        "maxSplitHands": args.max_split_hands,
+        "resplitAces": args.resplit_aces,
+        "hitSplitAces": args.hit_split_aces,
+        "holeCardRule": "european-no-hole-card" if enhc else "us-peek",
+        "dealerBlackjackRule": (
+            ("original-bets-only" if args.obo else "all-bets-lose") if enhc else None
+        ),
+    }
+
+
+def display_path(path: Path, repo: Path) -> str:
+    """Repo-relative path when inside the checkout, else just the file name.
+
+    Manifests are published, so they never record a home directory.
+    """
+    try:
+        return path.relative_to(repo).as_posix()
+    except ValueError:
+        return path.name
+
+
+def validate_payload(
+    payload: Any,
+    expected_seed: int,
+    expected_hands: int,
+    expected_rules: dict[str, Any],
+) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("command") != "compare":
         raise ValueError("binary did not return a compare JSON object")
+    if payload.get("rules") != expected_rules:
+        raise ValueError(
+            "binary reported different rules than requested "
+            f"(requested {expected_rules}, engine reported {payload.get('rules')})"
+        )
     if payload.get("seed") != expected_seed:
         raise ValueError("binary returned a different seed than requested")
     if payload.get("hands") != expected_hands:
@@ -201,11 +264,41 @@ def validate_payload(payload: Any, expected_seed: int, expected_hands: int) -> d
     for row in agents:
         if not isinstance(row, dict) or not isinstance(row.get("agent"), str):
             raise ValueError("invalid agent result")
-        for field in ("edge_per_hand", "win_rate", "avg_bet"):
+        for field in REQUIRED_NUMBERS:
             value = row.get(field)
-            if not isinstance(value, (int, float)) or not math.isfinite(value):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
                 raise ValueError(f"{row.get('agent', '?')} has invalid {field}")
+        for field in ("hands", "rounds_wagered"):
+            if not isinstance(row.get(field), int) or row[field] < 0:
+                raise ValueError(f"{row.get('agent', '?')} has invalid {field}")
+        if row["hands"] != expected_hands or row["rounds_wagered"] > row["hands"]:
+            raise ValueError(f"{row['agent']} reports inconsistent round counts")
     return payload
+
+
+def summarise_agent(name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Between-seed summaries for one agent, plus the mean within-seed SE."""
+
+    def column(field: str) -> list[float]:
+        return [float(row[field]) for row in rows]
+
+    return {
+        "agent": name,
+        "edgePerObservedRound": summarise(column("edge_per_hand")),
+        "meanWithinSeedEdgeStderr": statistics.fmean(column("edge_stderr")),
+        "returnPerWageredRound": summarise(column("return_per_wagered_round")),
+        "returnOnWager": summarise(column("return_on_wager")),
+        "roundsWageredShare": summarise(
+            [row["rounds_wagered"] / row["hands"] for row in rows]
+        ),
+        "averageTotalStake": summarise(column("avg_total_stake")),
+        "winRate": summarise(column("win_rate")),
+        "averageOpeningBet": summarise(column("avg_bet")),
+    }
 
 
 def main() -> int:
@@ -221,6 +314,8 @@ def main() -> int:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     repo = Path(__file__).resolve().parents[1]
+    rules = requested_rules(args)
+    binary_label = display_path(binary, repo)
     runs: list[dict[str, Any]] = []
     commands: list[list[str]] = []
 
@@ -239,7 +334,7 @@ def main() -> int:
             "--no-persist",
             *rule_flags(args),
         ]
-        commands.append(command)
+        commands.append([binary_label, *command[1:]])
         print(f"[{offset + 1}/{args.runs}] seed {seed}", file=sys.stderr)
         completed = subprocess.run(command, text=True, capture_output=True, check=False)
         if completed.returncode != 0:
@@ -251,7 +346,10 @@ def main() -> int:
             payload = json.loads(completed.stdout)
         except json.JSONDecodeError as error:
             raise SystemExit(f"invalid JSON for seed {seed}: {error}") from error
-        runs.append(validate_payload(payload, seed, args.hands))
+        try:
+            runs.append(validate_payload(payload, seed, args.hands, rules))
+        except ValueError as error:
+            raise SystemExit(f"seed {seed}: {error}") from error
 
     names = [row["agent"] for row in runs[0]["agents"]]
     for payload in runs[1:]:
@@ -261,57 +359,35 @@ def main() -> int:
     summaries = []
     for name in names:
         rows = [next(row for row in payload["agents"] if row["agent"] == name) for payload in runs]
-        summaries.append(
-            {
-                "agent": name,
-                "edgePerObservedRound": summarise(
-                    [float(row["edge_per_hand"]) for row in rows]
-                ),
-                "winRate": summarise([float(row["win_rate"]) for row in rows]),
-                "averageOpeningBet": summarise([float(row["avg_bet"]) for row in rows]),
-            }
-        )
-
-    rules = {
-        "decks": args.decks,
-        "dealerHitsSoft17": args.h17,
-        "blackjackPayout": args.payout,
-        "penetration": args.penetration,
-        "allowDouble": not args.no_double,
-        "allowSurrender": not args.no_surrender,
-        "allowInsurance": not args.no_insurance,
-        "allowSplit": not args.no_split,
-        "doubleAfterSplit": not args.no_das,
-        "maxSplitHands": args.max_split_hands,
-        "resplitAces": args.resplit_aces,
-        "hitSplitAces": args.hit_split_aces,
-        "holeCardRule": "european-no-hole-card" if (args.enhc or args.obo) else "us-peek",
-        "dealerBlackjackRule": (
-            ("original-bets-only" if args.obo else "all-bets-lose")
-            if (args.enhc or args.obo)
-            else None
-        ),
-    }
+        summaries.append(summarise_agent(name, rows))
     generated = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
     raw_path = out / "raw-runs.json"
     summary_path = out / "summary.json"
     manifest_path = out / "manifest.json"
 
-    atomic_json(raw_path, {"schemaVersion": 1, "runs": runs})
+    atomic_json(raw_path, {"schemaVersion": SCHEMA_VERSION, "runs": runs})
     atomic_json(
         summary_path,
         {
-            "schemaVersion": 1,
+            "schemaVersion": SCHEMA_VERSION,
             "generatedAt": generated,
             "engineVersion": runs[0].get("version"),
             "trainingSeeds": [args.seed + offset for offset in range(args.runs)],
             "episodesPerAgent": args.episodes,
             "evaluationRoundsPerAgent": args.hands,
             "rules": rules,
-            "uncertainty": "Student-t interval across independent training seeds",
+            "uncertainty": (
+                "Student-t interval across independent training seeds; "
+                "meanWithinSeedEdgeStderr is the engine's cluster-robust SE "
+                "from independent evaluation batches, averaged over seeds"
+            ),
             "agents": summaries,
             "limitations": [
-                "Within-seed evaluation uncertainty is reported by the engine separately.",
+                "Between-seed intervals cover training variation; the within-seed "
+                "SE covers only the evaluation shoes.",
+                "returnOnWager divides by everything staked (doubles, splits, "
+                "insurance); edgePerObservedRound divides by rounds observed, "
+                "including rounds the counter sat out.",
                 "A positive simulated mean is not a guarantee of real-world profit.",
                 "Counting results depend on the observer and sit-out model.",
             ],
@@ -320,11 +396,11 @@ def main() -> int:
     atomic_json(
         manifest_path,
         {
-            "schemaVersion": 1,
+            "schemaVersion": SCHEMA_VERSION,
             "generatedAt": generated,
             "gitCommit": git_commit(repo),
             "engineVersion": runs[0].get("version"),
-            "binary": {"path": str(binary), "sha256": sha256(binary)},
+            "binary": {"path": binary_label, "sha256": sha256(binary)},
             "platform": {
                 "system": platform.system(),
                 "release": platform.release(),
