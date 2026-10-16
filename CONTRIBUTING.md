@@ -40,6 +40,17 @@ make --jobs 2 WERROR=1 SQLITE=auto
 make test WERROR=1 SQLITE=auto
 ```
 
+For CLI, JSON or benchmark changes, also run the smoke script (it works in
+`<outdir>`, so nothing lands in the checkout) and the Python tests:
+
+```sh
+bash scripts/smoke.sh build/blackjack /tmp/bj-smoke
+python3 -I -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+A new command-line flag must be registered in its command's `CommandSpec` in
+`src/main.cpp`; unregistered flags are rejected. Add a smoke check for it.
+
 For web-engine changes, run:
 
 ```sh
@@ -70,7 +81,11 @@ reproducible. Include:
 - all rule and agent parameters;
 - random seed, training episodes, and evaluation-hand count;
 - raw machine-readable output; and
-- uncertainty (for example, standard error or a confidence interval).
+- uncertainty (for example, standard error or a confidence interval); the
+  engine's `edge_stderr` / `return_on_wager_stderr` come from independent
+  10,000-round batches, so quote them with `batches`; and
+- for anything that bets variably or sits out, both the return per observed
+  round and the return on total wager.
 
 Do not describe a noisy backtest as guaranteed profit. Casino rules, conditions,
 legal requirements, and countermeasures vary, and a simulation is not evidence

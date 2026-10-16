@@ -100,8 +100,19 @@ does not require millions of evaluation hands.
 
 ### JSON CLI and training progress
 
-`train` / `eval` / `compare` / `demo` accept `--json` and emit a single JSON
-object (agents array for multi-agent commands) suitable for scripting. Progress
+`version` / `train` / `eval` / `compare` / `demo` / `ev` / `ev-grid` / `ruin`
+accept `--json` and emit a single JSON object (agents array for multi-agent
+commands) suitable for scripting. Each object starts with `"version"`,
+`"command"` and `"rules"` (`rulesToJson`), so a result can never be separated
+from the table it was measured on; `indices --json` stays a bare array.
+Numbers are written as the shortest decimal that reads back exactly
+(`jsonNumber`), so `"penetration": 0.2` compares equal to the requested rule.
+
+Every command declares the flags it accepts (`CommandSpec` in `main.cpp`).
+Anything else is a usage error with exit 2 — an unknown option (with a
+did-you-mean hint within two edits), a stray positional, or `--json` on a
+command without JSON output — so a typo never silently runs the defaults.
+Runtime failures (an unreadable policy, an unwritable `--out`) exit 1. Progress
 during self-play is optional (`--progress` ≈ every 10 %, or `--progress-every N`)
 and writes to **stderr** so stdout stays clean for `--json` pipelines.
 
@@ -111,6 +122,57 @@ and writes to **stderr** so stdout stays clean for `--json` pipelines.
 `evaluate` owns its own `Environment`; agents are not mutated during scoring, so
 there are no data races. Training remains sequential (shared RNG/config
 simplicity).
+
+## Accounting and uncertainty
+
+`Stats` (see `Stats.hpp`) keeps two denominators apart:
+
+- **hands** — rounds observed, including rounds the counter sat out with no
+  bet. `edgePerHand() = net / hands` is what a seat at the table earns per
+  round dealt.
+- **roundsWagered** — rounds with money down. Wins, losses and pushes are
+  counted over these only, so `winRate() = wins / roundsWagered`, and
+  `returnPerWageredRound() = net / roundsWagered`.
+
+Stakes are tracked separately as `openingWagered`, `insuranceWagered` and
+`totalWagered` (opening + double/split extra + insurance; even money is a
+payout election, not a stake). `returnOnWager() = net / totalWagered` is the
+house-edge-style figure `BENCHMARK_PROTOCOL.md` asks for.
+
+**Batches.** Rounds dealt from one shoe are not independent: they share its
+composition, and the counter's bets depend on it. `evaluate()` and
+`evaluateCounting()` therefore deal `ceil(hands / 10000)` batches, batch *b*
+from a fresh `Environment(rules, batchSeed(seed, b))`, where `batchSeed` is
+the low 32 bits of SplitMix64(`seed << 32 | b`). With per-batch net `Y_b`,
+rounds `n_b`, stake `W_b`, `B` batches, `N = Σn_b`, mean `m = ΣY_b / N` and
+`R = ΣY_b / ΣW_b`:
+
+```
+SE(edge)            = sqrt( B/(B-1) · Σ_b (Y_b − m·n_b)² ) / N
+SE(return on wager) = sqrt( B/(B-1) · Σ_b (Y_b − R·W_b)² ) / ΣW_b
+95% CI              = estimate ± 1.96 · SE
+```
+
+These are the cluster-robust (ratio-estimator) standard errors; for equal
+batches the first is the standard deviation of batch means over `sqrt(B)`.
+`Stats` stores only running sums (`ΣY_b²`, `ΣY_b·n_b`, `Σn_b²`, `ΣY_b·W_b`,
+`ΣW_b²`), so `merge()` is a plain sum. With fewer than two batches it falls
+back to the per-round sample SE, `sqrt(Σ(y − m)² / (N − 1)) / sqrt(N)` and
+`sqrt(Σ(y − R·w)²) / Σw`, and `uncertaintyMethod()` says
+`per-round-iid` instead of `independent-batch-cluster`. With only a handful of
+batches the SE is itself rough (B − 1 degrees of freedom): treat a 3-batch
+`demo` interval as indicative, a 200-batch `compare` interval as a
+measurement.
+
+Agents scored with the same seed see the same batch shoes, so `compare`'s
+flat agents are still a paired comparison. `scripts/benchmark.py` adds the
+between-training-seed Student-t interval on top; the within-seed SE above
+covers only evaluation noise.
+
+**Shoe exhaustion.** If a shoe runs dry mid-round (possible with one deck and
+a low cut card), `Environment::draw()` rebuilds it without the cards still on
+the table, so no physical card appears twice in a round; a hidden hole card
+from the retired shoe is not counted against the new shoe.
 
 ## The MDP
 
@@ -248,5 +310,8 @@ chart / export-chart / watch / demo / play; the value is forwarded into
   `train()`. It immediately works with `evaluate`, `watch`, `strategyChart`,
   `policyAgreement`, `exportStrategyChart`, and the CLI.
 - **Rule change:** add a field to `Rules`; honour it in `Environment` only.
-- **New metric:** add a field to `Stats` and a column in `Persistence` /
-  `sql/schema.sql`.
+- **New metric:** add a field to `Stats` (and to `merge()`), a key in
+  `statsToJsonObject`, and a column in `Persistence` / `sql/schema.sql` (new
+  SQLite columns go in `kV2Columns`-style migrations so old rows survive).
+- **New CLI flag:** register it in the command's `CommandSpec`, or the
+  validator rejects it.

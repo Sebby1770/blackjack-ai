@@ -118,7 +118,7 @@ mirrors:
 | Illustrious 18 + Fab Four           | ✅ Implemented | `indexPlays()` / `blackjack indices` (v1.7–1.8)  |
 | Policy agreement metric             | ✅ Implemented | `policyAgreement()` in `Chart`                   |
 | Strategy export (md/csv/html/txt)   | ✅ Implemented | `export-chart` CLI + `exportStrategyChart`       |
-| JSON CLI summaries (`--json`)       | ✅ Implemented | train / eval / compare / demo                    |
+| JSON CLI summaries (`--json`)       | ✅ Implemented | train / eval / compare / demo / ev / ruin, with version + rules |
 | Training progress (`--progress`)    | ✅ Implemented | stderr progress every 10% or N episodes          |
 | Parallel evaluation                 | ✅ Implemented | `std::thread` in compare / demo                  |
 | Reproducible runs (`--seed`)        | ✅ Implemented | Seeded `Deck` / `Environment` / agent RNG        |
@@ -369,12 +369,38 @@ head-to-heads are fair).
 # a.policy and b.policy will match
 ```
 
-Bad input fails loudly instead of running with a guess: an unknown agent name,
-a policy file that is missing, empty, or malformed, a non-numeric or
-out-of-range count (`--hands -1`, `--hands 12abc`, `--decks 0`), or an
-impossible rule (`--penetration 1`) prints `error: ...` and exits non-zero.
-`--no-persist` skips the `stats.csv` / `blackjack.db` append for `train`,
-`eval`, and `compare`.
+Bad input fails loudly instead of running with a guess. Each command accepts
+only the flags it lists in `blackjack help`: a typo such as
+`eval basic --hand 10` stops with `unknown option '--hand' for 'eval' (did you
+mean '--hands'?)` instead of quietly playing the default 200,000 hands. Stray
+arguments, `--json` on a command without JSON output, an unknown agent name, a
+non-numeric or out-of-range count (`--hands -1`, `--hands 12abc`, `--decks 0`)
+or an impossible rule (`--penetration 1`) are usage errors: `error: ...`,
+exit 2. A policy that is missing, empty or malformed, or a `train --out` /
+`export-chart --out` path that cannot be written, exits 1. `--no-persist` skips
+the `stats.csv` / `blackjack.db` append for `train`, `eval`, and `compare`.
+
+Every result says what produced it. JSON documents carry `"version"` and a
+`"rules"` object (deck count, S17/H17, payout, penetration, every action
+switch, hole-card and dealer-blackjack rules), and each agent result reports
+both denominators and its uncertainty:
+
+| Field | Meaning |
+| ----- | ------- |
+| `hands`, `rounds_wagered`, `rounds_sat_out` | rounds observed / with money down / sat out (counter) |
+| `win_rate` | wins over rounds wagered |
+| `edge_per_hand`, `edge_stderr`, `edge_ci95_low/high` | net per observed round, its SE and 95% CI |
+| `return_per_wagered_round` | net per round with money down |
+| `opening_wagered`, `total_wagered`, `insurance_wagered` | stakes; total includes doubles, splits and insurance |
+| `return_on_wager`, `return_on_wager_stderr` | net over total stake, and its SE |
+| `avg_bet`, `avg_total_stake` | opening bet per observed round; total stake per wagered round |
+| `uncertainty`, `batches`, `batch_rounds` | `independent-batch-cluster` from 10,000-round batches, or `per-round-iid` |
+
+Evaluation deals 10,000-round batches from independently seeded shoes, and
+the SEs come from the spread between batches (formulas in
+[`docs/DESIGN.md`](docs/DESIGN.md#accounting-and-uncertainty)). Text output
+prints the same rules as one line, e.g. `[6D S17 3:2 DAS LS split4 US-peek
+pen80 | seed 2024 | blackjack 1.9.0]`.
 
 For multi-seed, checksummed result sets, `scripts/benchmark.py` runs `compare`
 across independent training seeds and writes a manifest, raw runs, a Student-t
@@ -397,13 +423,19 @@ You WIN  (+1).  Bankroll: 1
 
 Each evaluation run is appended to `stats.csv` and, when built with SQLite, to a
 `training_runs` table in `blackjack.db`. The schema and a convenience view live in
-[`sql/schema.sql`](sql/schema.sql).
+[`sql/schema.sql`](sql/schema.sql). Every row records the engine `version`, the
+`seed` and the `rules` (as JSON) beside the results, including
+`rounds_wagered`, `edge_stderr`, `total_wagered` and `return_on_wager`.
 
 ```bash
-sqlite3 blackjack.db "SELECT agent, episodes, hands, edge_per_hand
+sqlite3 blackjack.db "SELECT agent, episodes, hands, edge_per_hand, edge_stderr
                       FROM training_runs ORDER BY id DESC LIMIT 10;"
-sqlite3 blackjack.db "SELECT * FROM best_by_agent;"   # best edge per agent
+sqlite3 blackjack.db "SELECT * FROM best_by_agent;"   # best edge per agent per rule set
 ```
+
+Upgrading from 1.x keeps your history: a `stats.csv` with the old header is
+renamed to `stats.v1.csv` (or `stats.v1.2.csv`, ...) before a new file starts,
+and an old `blackjack.db` gains the new columns in place (old rows read NULL).
 
 ---
 
@@ -420,12 +452,14 @@ blackjack-ai/
 │   │   ExpectedSarsaAgent, MonteCarloAgent,
 │   │   BasicStrategyAgent, CountingAgent, RandomAgent  – the agents
 │   ├── Chart                       – strategy grid, export (md/csv/html), agreement
-│   ├── Stats, Persistence          – metrics + CSV/SQLite storage
+│   ├── Stats, Persistence          – wager accounting, batch SEs + CSV/SQLite storage
+│   ├── Json, Seeds                 – JSON writing, rulesToJson; batch seed derivation
 │   └── Game                        – evaluate / watch / play loops
 ├── src/                    Implementations + main.cpp (CLI)
 ├── tests/                  Dependency-free unit tests (CTest)
 ├── sql/schema.sql          SQLite schema + view
 ├── scripts/benchmark.py    Multi-seed benchmark runner (manifest + checksums)
+├── scripts/smoke.sh        CLI / JSON / exit-code smoke tests (CI runs it)
 ├── benchmarks/             Published benchmark artefacts (empty until a release)
 ├── docs/                   GitHub Pages lab (index.html, app.js, engine.js, styles.css,
 │                           responsible-play.html, privacy.html) + DESIGN.md notes
@@ -450,7 +484,9 @@ and splits. It runs on every push via **GitHub Actions**: a warnings-as-errors
 CMake build and `ctest` on Linux (SQLite required) and macOS, CLI/JSON smoke
 runs across S17, H17/no-DAS, ENHC and ENHC-OBO rules, CSV + SQLite persistence,
 `cmake --install` and `cpack`, an AddressSanitizer + UBSan build, the Makefile
-build and install, and the browser engine's Node tests.
+build and install, the browser engine's Node tests, and the Python tests for
+`scripts/benchmark.py`. The CLI checks live in `scripts/smoke.sh`, so the same
+checks run locally.
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -459,6 +495,9 @@ make test
 # browser engine and page controller (no npm install needed):
 node --test tests/web_engine.test.js tests/web_app.test.js
 BLACKJACK_BIN=build/blackjack node --test tests/web_engine.test.js   # + C++ parity
+# CLI smoke tests and the benchmark script's tests:
+bash scripts/smoke.sh build/blackjack /tmp/bj-smoke
+python3 -I -m unittest discover -s tests -p 'test_*.py'
 ```
 
 ---

@@ -159,6 +159,24 @@ on top of the 1.8 split engine and 1.9 European no-hole-card rules.
   `kEvaluationBatchRounds` (10,000) rounds start a freshly seeded shoe. Flat
   agents in `compare` still share one evaluation seed, so they still see the
   same shoes.
+- Measured with the new accounting (seed 2024). `eval count --hands 3000000
+  --seed 2024 --json`: before, +0.0297 per round with a per-round SE of 0.0025,
+  a 30.6% "win rate" and no record of what was staked, because the 1.9
+  tally counted sit-outs as pushes. Now 2,142,961 of 3,000,000 rounds wagered
+  (857,039 sat out), 42.9% wins over wagered rounds, +0.0332 ± 0.0023 per
+  observed round (300 independent batches; 95% CI +0.0286 to +0.0378),
+  +0.0464 per wagered round, and **+0.0141 ± 0.0010 return on total wager**
+  over 7,033,948.5 units staked (3.28 units per wagered round, 110,453.5 of
+  them insurance). `compare --episodes 1000000 --hands 2000000 --seed 2024
+  --no-persist --json` (200 batches): Basic −0.0035 ± 0.0008 per round, return
+  on wager −0.0031 ± 0.0007 (before: −0.0038 ± 0.0008); Q-Learning
+  −0.0522 ± 0.0007 (before −0.0511); Monte Carlo −0.0131 ± 0.0008 (before
+  −0.0154); Card-Counter 1,427,932 of 2,000,000 rounds wagered,
+  +0.0318 ± 0.0030 per observed round (before +0.0340 ± 0.0030, 30.7% "win
+  rate"), +0.0445 per wagered round, +0.0136 ± 0.0013 on total wager. The
+  shifts come from dealing new batch shoes, not from a strategy change: each
+  before/after difference is within about two standard errors of the
+  difference (Monte Carlo's is the largest, 2.0).
 - `win_rate` / `win%` is wins over rounds actually wagered. The counter's
   sit-outs used to count as pushes and dilute it.
 - `Stats::wagered` is now `openingWagered`, and `avgBet()` is opening stake
